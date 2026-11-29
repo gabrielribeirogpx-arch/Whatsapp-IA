@@ -123,16 +123,8 @@ function getConversationHref(conversation: Conversation) {
   return '/chat';
 }
 
-function getGreeting() {
-  const hour = new Date().getHours();
-
-  if (hour >= 5 && hour < 12) return 'Bom dia';
-  if (hour >= 12 && hour < 18) return 'Boa tarde';
-  return 'Boa noite';
-}
-
 const cardClassName =
-  'rounded-xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]';
+  'workspace-surface rounded-xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]';
 
 const Sparkline = ({ values = [], className = 'h-full w-full overflow-hidden' }: { values?: number[]; className?: string }) => {
   const gradientId = useId();
@@ -241,7 +233,6 @@ export default function DashboardPage() {
   const [period, setPeriod] = useState<Period>('7d');
   const [customRange, setCustomRange] = useState<DateRange | null>(null);
   const [isCalendarOpen, setIsCalendarOpen] = useState(false);
-  const [greeting, setGreeting] = useState('Olá');
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [flows, setFlows] = useState<FlowItem[]>([]);
   const router = useRouter();
@@ -319,7 +310,6 @@ export default function DashboardPage() {
   }, [refetchDashboardAnalytics]);
 
   useEffect(() => {
-    setGreeting(getGreeting());
   }, []);
 
   useEffect(() => {
@@ -447,19 +437,17 @@ export default function DashboardPage() {
   }
 
   return (
-    <section className="motion-page w-full min-w-0 px-4 py-5 sm:px-5 lg:px-6 lg:py-6">
+    <section className="workspace-overview motion-page w-full min-w-0 px-4 py-5 sm:px-6 lg:px-8 lg:py-7">
       {showWelcomeToast ? (
         <div className="fixed right-6 top-6 z-[120] rounded-xl border border-emerald-200 bg-white/95 px-4 py-3 text-sm font-medium text-emerald-700 shadow-[0_12px_30px_rgba(16,185,129,0.18)] backdrop-blur">
           ✅ Conta criada com sucesso. Seu workspace está pronto!
         </div>
       ) : null}
       <div className="mx-auto w-full min-w-0 max-w-[1600px] space-y-5">
-      <div className="flex flex-col gap-4 border-b border-slate-200/70 pb-5 sm:flex-row sm:items-end sm:justify-between">
+      <div className="workspace-overview-header flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold leading-tight tracking-[-0.02em] text-slate-950 md:text-2xl">
-            {greeting}, Gabriel <span className="text-lg">👋</span>
-          </h1>
-          <p className="mt-1 text-[13px] leading-5 text-slate-500">Aqui está o resumo das suas conversas hoje.</p>
+          <h1>Visão geral</h1>
+          <p className="mt-2 text-sm">Acompanhe suas conversas e automações no período selecionado.</p>
         </div>
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap">
           <span className="sr-only">Período</span>
@@ -509,7 +497,7 @@ export default function DashboardPage() {
     return (
       <div
         key={item.key}
-        className="motion-card motion-enter relative flex min-h-[142px] flex-col overflow-hidden rounded-xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+        className="workspace-metric motion-card motion-enter relative flex min-h-[142px] flex-col overflow-hidden rounded-xl border border-slate-200/80 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
         style={{ animationDelay: `${safeKpis.indexOf(item) * 35}ms` }}
       >
         <div className="relative z-10 flex items-start justify-between gap-3">
@@ -545,7 +533,7 @@ export default function DashboardPage() {
           chartData.length ? <DashboardChart title={`Mensagens — ${customRange ? `${new Date(`${customRange.startDate}T12:00:00`).toLocaleDateString('pt-BR')} a ${new Date(`${customRange.endDate}T12:00:00`).toLocaleDateString('pt-BR')}` : periodLabelMap[period]}`} data={chartData.map((item) => ({ date: item.name, received: item.received, sent: item.sent }))} xAxisTickInterval={xAxisTickInterval} /> : null
         )}</div>
 
-        <div className="min-h-[390px] rounded-xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+        <div className="workspace-surface min-h-[390px] rounded-xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
           <div className="flex items-center justify-between">
             <h3 className="m-0 text-sm font-semibold text-slate-900">Conversas recentes</h3>
             <span className="flex items-center gap-2 text-xs text-slate-500"><span className={`h-1.5 w-1.5 rounded-full ${isActivityLive ? 'bg-emerald-500' : 'bg-slate-300'}`} />{isActivityLive ? 'Ao vivo' : 'Atualizado agora'}</span>
@@ -595,7 +583,7 @@ export default function DashboardPage() {
         </div>
       </div>
 
-      <div className="flex min-h-[92px] flex-col gap-4 rounded-xl border border-slate-200/80 bg-slate-50/50 p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)] sm:flex-row sm:items-center sm:justify-between sm:p-5"><div className="flex min-w-0 items-start gap-3"><div className="grid h-10 w-10 shrink-0 place-items-center rounded-lg bg-white ring-1 ring-inset ring-slate-200"><img src="/icons/dashboard/fluxos.svg" alt="" aria-hidden="true" className="h-6 w-6"/></div><div className="min-w-0"><p className="m-0 text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-500">Dica para você</p><p className="m-0 mt-1 text-base font-semibold leading-snug text-slate-900">Construa fluxos mais inteligentes com o builder visual</p><p className="m-0 mt-1 text-sm leading-relaxed text-slate-500">Use o builder para criar jornadas dinâmicas e personalizadas.</p></div></div><button type="button" className="inline-flex h-9 shrink-0 items-center justify-center self-start rounded-lg border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-colors hover:border-emerald-200 hover:bg-emerald-50/50 hover:text-emerald-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-200 sm:self-center">Abrir builder <span aria-hidden="true" className="ml-1">↗</span></button></div>
+
       </div>
     
       <CreateFlowModal
