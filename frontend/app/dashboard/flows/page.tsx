@@ -396,7 +396,7 @@ export default function FlowsPage() {
                     <button onClick={(e) => { e.stopPropagation(); openEdit(flow); }} className="hidden whitespace-nowrap rounded-xl border border-gray-100 bg-transparent px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:shadow-sm lg:block">Editar</button>
                     <Link href={`/dashboard/flows/${flow.id}/analytics`} onClick={(e) => e.stopPropagation()} className="absolute bottom-3 left-3 whitespace-nowrap text-[11px] font-medium text-slate-500 no-underline transition hover:text-slate-900 lg:static lg:rounded-xl lg:border lg:border-gray-100 lg:bg-transparent lg:px-3 lg:py-1.5 lg:text-xs lg:font-semibold lg:text-slate-600 lg:hover:shadow-sm">Analytics</Link>
                     <Link href={`/dashboard/flow-builder?flow_id=${flow.id}`} onClick={(e) => e.stopPropagation()} className="absolute bottom-2.5 right-10 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white no-underline transition hover:bg-emerald-700 lg:static lg:rounded-xl lg:px-3.5">Abrir<span className="hidden lg:inline"> builder</span></Link>
-                    <div className="absolute right-3 top-3 lg:static lg:relative">
+                    <div className="absolute right-3 top-3 lg:relative lg:right-auto lg:top-auto">
                       <button aria-label={`Mais ações para ${flow.name}`} onClick={(e) => { e.stopPropagation(); setOpenDropdown(openDropdown === flow.id ? null : flow.id); }} className="rounded-lg border border-gray-100 bg-transparent px-2 py-1 text-base leading-none text-slate-600 transition hover:shadow-sm lg:rounded-xl lg:px-2.5 lg:py-1.5">⋮</button>
                       {openDropdown === flow.id && (
                         <div className="absolute right-0 top-[calc(100%+4px)] z-10 min-w-[150px] overflow-hidden rounded-xl border border-gray-100 bg-white shadow-md">
@@ -415,44 +415,14 @@ export default function FlowsPage() {
         )}
       </div>
 
-      <div
-        className="hidden rounded-2xl p-5 shadow-sm lg:block"
-        style={{ background: 'linear-gradient(135deg, #E8F5F3 0%, #D1FAE5 100%)', border: '0.5px solid #A7F3D0' }}
-      >
-        <div className="flex flex-col items-start gap-4 md:flex-row md:items-center md:justify-between">
-          <div className="flex items-center gap-4">
-            <div className="flex h-16 w-16 items-center justify-center rounded-2xl bg-white">
-              <svg width="36" height="36" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-                <rect x="5" y="8" width="26" height="20" rx="5" fill="#ECFDF5" stroke="#6EE7B7" />
-                <circle cx="11" cy="14" r="2.5" fill="#10B981" />
-                <circle cx="25" cy="14" r="2.5" fill="#34D399" />
-                <circle cx="18" cy="22" r="2.5" fill="#059669" />
-                <path d="M13.5 14H22.5" stroke="#10B981" strokeWidth="1.5" strokeLinecap="round" />
-                <path d="M12.8 15.8L16.2 20.2" stroke="#10B981" strokeWidth="1.5" strokeLinecap="round" />
-                <path d="M23.2 15.8L19.8 20.2" stroke="#10B981" strokeWidth="1.5" strokeLinecap="round" />
-              </svg>
-            </div>
-
-            <div>
-              <span className="text-[10px] font-semibold uppercase tracking-[0.08em] text-emerald-700">Dica rápida</span>
-              <h3 className="mt-1 text-[16px] font-semibold leading-[1.3] text-slate-900">
-                Construa fluxos mais inteligentes com o builder visual
-              </h3>
-              <p className="mt-1 text-[13px] text-slate-600">
-                Arraste blocos, conecte gatilhos e publique automações em minutos com uma experiência visual guiada.
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={openBuilder}
-            className="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold text-white transition hover:brightness-95"
-            style={{ background: '#10b981' }}
-          >
-            Abrir builder <span aria-hidden="true">↗</span>
-          </button>
-        </div>
+      <div className="hidden justify-end lg:flex">
+        <button
+          type="button"
+          onClick={openBuilder}
+          className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-emerald-50 hover:text-emerald-800"
+        >
+          Abrir builder <span aria-hidden="true">↗</span>
+        </button>
       </div>
 
       {/* Toast */}
