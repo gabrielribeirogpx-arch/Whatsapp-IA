@@ -233,13 +233,13 @@ export default function FlowsPage() {
 
 
   return (
-    <main className="w-full min-w-0 bg-slate-50 px-5 py-3 lg:px-6 lg:py-6">
-      <div className="w-full min-w-0 space-y-4 font-sans lg:space-y-6">
+    <main className="w-full min-w-0 px-4 py-5 sm:px-6 lg:px-8 lg:py-7">
+      <div className="mx-auto w-full min-w-0 max-w-[1600px] space-y-4 lg:space-y-6">
       {/* Header */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="workspace-page-header flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="m-0 text-[22px] font-semibold tracking-[-0.02em] text-slate-900">Fluxos</h1>
-          <p className="mt-1 text-sm text-slate-500">Gerencie a listagem, o builder e os analytics dos fluxos</p>
+          <h1>Fluxos</h1>
+          <p className="mt-1 text-sm text-slate-500">Crie, publique e acompanhe suas automações.</p>
         </div>
         <button
           onClick={openCreate}
@@ -250,8 +250,8 @@ export default function FlowsPage() {
       </div>
 
       {/* Stats stay available on desktop; mobile prioritizes the flow list. */}
-      <div className="hidden gap-4 border-b border-gray-200 pb-4 lg:grid [grid-template-columns:repeat(auto-fit,minmax(280px,1fr))]">
-        <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
+      <div className="hidden gap-4 lg:grid lg:grid-cols-3">
+        <div className="workspace-metric rounded-2xl border border-gray-200 bg-white p-5">
           <div className="flex items-start justify-between">
             <div className="flex items-start gap-4">
               <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-green-100">
@@ -263,12 +263,9 @@ export default function FlowsPage() {
                 <span className="mt-1 block text-sm text-gray-400">Todos os fluxos criados</span>
               </div>
             </div>
-            <svg className="self-start opacity-80" width="120" height="44" viewBox="0 0 120 44" fill="none" aria-hidden="true">
-              <path d="M2 34 C14 29, 22 15, 34 17 C48 19, 57 31, 72 26 C86 21, 98 7, 118 9" stroke="#16A34A" strokeWidth="2" strokeLinecap="round" />
-            </svg>
           </div>
         </div>
-        <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
+        <div className="workspace-metric rounded-2xl border border-gray-200 bg-white p-5">
           <div className="flex items-start justify-between">
             <div className="flex items-start gap-4">
               <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-100">
@@ -280,12 +277,9 @@ export default function FlowsPage() {
                 <span className="mt-1 block text-sm text-gray-400">Fluxo ativo em produção</span>
               </div>
             </div>
-            <svg className="self-start opacity-80" width="120" height="44" viewBox="0 0 120 44" fill="none" aria-hidden="true">
-              <path d="M2 34 C14 28, 24 13, 38 15 C53 17, 61 31, 76 26 C90 21, 102 10, 118 8" stroke="#10B981" strokeWidth="2" strokeLinecap="round" />
-            </svg>
           </div>
         </div>
-        <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
+        <div className="workspace-metric rounded-2xl border border-gray-200 bg-white p-5">
           <div className="flex items-start justify-between">
             <div className="flex items-start gap-4">
               <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-orange-100">
@@ -297,14 +291,11 @@ export default function FlowsPage() {
                 <span className="mt-1 block text-sm text-gray-400">Aguardando publicação</span>
               </div>
             </div>
-            <svg className="self-start opacity-80" width="120" height="44" viewBox="0 0 120 44" fill="none" aria-hidden="true">
-              <path d="M2 33 C16 27, 27 18, 40 20 C54 22, 62 31, 76 26 C90 21, 102 16, 118 10" stroke="#F59E0B" strokeWidth="2" strokeLinecap="round" />
-            </svg>
           </div>
         </div>
       </div>
 
-      <div className="rounded-2xl border border-gray-100 bg-white p-3 shadow-sm lg:p-4">
+      <div className="workspace-surface rounded-2xl border border-gray-100 bg-white p-3 lg:p-4">
         <div className="grid grid-cols-2 gap-2 lg:flex lg:items-center lg:gap-4">
           <input
             value={searchTerm}
@@ -336,7 +327,7 @@ export default function FlowsPage() {
       </div>
 
       {/* Flow list */}
-      <div className="overflow-visible rounded-2xl border border-gray-100 bg-white shadow-sm lg:overflow-hidden">
+      <div className="workspace-surface rounded-2xl border border-gray-100 bg-white">
         <div className="border-b border-gray-100 px-4 py-3 lg:px-5 lg:py-4">
           <span className="text-xs font-semibold uppercase tracking-[0.05em] text-slate-500">Seus fluxos</span>
         </div>
@@ -356,12 +347,12 @@ export default function FlowsPage() {
             </button>
           </div>
         ) : (
-          <div className="space-y-2 p-2.5 lg:space-y-3 lg:p-5">
+          <div className="divide-y divide-slate-100">
             {filteredFlows.map((flow) => {
               return (
                 <div
                   key={flow.id}
-                  className="relative flex flex-col gap-2 rounded-xl border border-slate-200 bg-white p-3 transition hover:shadow-md lg:flex-row lg:items-center lg:justify-between lg:gap-4 lg:rounded-2xl lg:p-6"
+                  className="workspace-flow-row relative flex flex-col gap-3 p-4 lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(275px,auto)] lg:items-center lg:gap-5 lg:px-5"
                 >
                   <div className="flex min-w-0 items-start gap-2.5 lg:items-center lg:gap-4">
                     <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#E8F5F3] lg:h-12 lg:w-12 lg:rounded-xl">
@@ -399,7 +390,7 @@ export default function FlowsPage() {
                   </div>
 
                   <div className="contents lg:static lg:flex lg:w-auto lg:flex-wrap lg:items-center lg:justify-end lg:gap-2">
-                    <button type="button" role="switch" aria-checked={flow.is_active} onClick={(e) => { e.stopPropagation(); toggleFlowStatus(flow.id); }} aria-label={flow.is_active ? 'Desativar fluxo' : 'Ativar fluxo'} className="absolute right-10 top-3 h-5 w-9 rounded-full border-0 p-0 transition-colors lg:relative lg:h-6 lg:w-11" style={{ backgroundColor: flow.is_active ? '#10b981' : '#d1d5db' }}>
+                    <button type="button" role="switch" aria-checked={flow.is_active} onClick={(e) => { e.stopPropagation(); toggleFlowStatus(flow.id); }} aria-label={flow.is_active ? 'Desativar fluxo' : 'Ativar fluxo'} className="absolute right-10 top-3 h-5 w-9 rounded-full border-0 p-0 transition-colors lg:relative lg:right-auto lg:top-auto lg:h-6 lg:w-11" style={{ backgroundColor: flow.is_active ? '#10b981' : '#d1d5db' }}>
                       <span className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform lg:h-5 lg:w-5 ${flow.is_active ? 'translate-x-4 lg:translate-x-5' : ''}`} />
                     </button>
                     <button onClick={(e) => { e.stopPropagation(); openEdit(flow); }} className="hidden whitespace-nowrap rounded-xl border border-gray-100 bg-transparent px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:shadow-sm lg:block">Editar</button>

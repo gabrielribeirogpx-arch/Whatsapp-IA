@@ -97,6 +97,7 @@ function DashboardSidebar() {
                 key={item.href}
                 href={item.href}
                 className={`dash-nav-item ${active ? 'active' : ''}`}
+                title={item.label}
                 aria-current={active ? 'page' : undefined}
               >
                 {item.icon}
@@ -164,9 +165,9 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
   return (
     <OnboardingProvider>
     {!campaignWizardFullscreen && <div className="dashboard-mobile-shell"><Suspense fallback={null}><AppShell title={mobileMeta.title} backHref={mobileMeta.backHref}>{children}</AppShell></Suspense></div>}
-    <div className={`dashboard-desktop-shell flex min-h-screen bg-[#F8FAFC] transition-[padding,margin] duration-300 ease-out ${campaignWizardFullscreen ? 'dashboard-layout--campaign-fullscreen' : ''}`} style={{ fontFamily: 'Inter, -apple-system, sans-serif' }}>
+    <div className={`dashboard-desktop-shell flex min-h-screen transition-[padding,margin] duration-300 ease-out ${campaignWizardFullscreen ? 'dashboard-layout--campaign-fullscreen' : ''}`}>
       {!campaignWizardFullscreen && !isFlowBuilder && (
-        <aside className={`flex-shrink-0 transition-all duration-300 ease-out ${sidebarExpanded ? 'w-[200px]' : 'w-[56px]'}`}>
+        <aside className={`flex-shrink-0 transition-all duration-300 ease-out ${sidebarExpanded ? 'w-[224px]' : 'w-[64px]'}`}>
           <div id="dashboard-sidebar" className={`dash-sidebar ${sidebarExpanded ? 'is-expanded' : ''}`}>
             <div className="dash-sidebar-logo">
               <img src="/Logo.svg" alt="Ícone" className="logo-icon" />
@@ -178,7 +179,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
               aria-expanded={sidebarExpanded}
               aria-controls="dashboard-sidebar"
               title={sidebarToggleLabel}
-              className="mb-2 flex h-9 w-9 shrink-0 items-center justify-center self-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-emerald-600 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100"
+              className="workspace-sidebar-toggle"
               onClick={toggleSidebar}
             >
               {sidebarExpanded ? <ChevronLeft size={18} aria-hidden="true" /> : <ChevronRight size={18} aria-hidden="true" />}

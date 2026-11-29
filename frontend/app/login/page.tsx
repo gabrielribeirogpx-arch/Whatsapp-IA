@@ -6,24 +6,13 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   ArrowRight,
-  Bot,
   Check,
-  Eye,
   LockKeyhole,
   Mail,
-  Network,
-  ShieldCheck,
-  Sparkles,
 } from 'lucide-react';
 
 import TurnstileWidget from '../../components/TurnstileWidget';
 import { tenantLogin } from '../../lib/api';
-
-const benefits = [
-  { title: 'Segurança avançada', description: 'Proteção de dados com padrões modernos.', icon: ShieldCheck },
-  { title: 'IA integrada', description: 'Automatize atendimentos e processos inteligentes.', icon: Bot },
-  { title: 'Integrações oficiais', description: 'Google Workspace, MCP, APIs e muito mais.', icon: Network },
-];
 
 function GoogleIcon() {
   return (
@@ -72,48 +61,22 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="login-page min-h-dvh h-auto overflow-x-hidden overflow-y-auto bg-[#f7faf5] py-6 text-[#0e1c2a] antialiased lg:py-8">
-      <div className="login-premium-layout relative grid min-h-dvh items-start lg:grid-cols-2">
-        <div className="login-decor login-decor-left pointer-events-none absolute -left-24 top-1/3 hidden h-72 w-72 rounded-full bg-[#6CBF2A]/20 blur-3xl lg:block" />
-        <div className="login-decor pointer-events-none absolute right-0 top-10 h-96 w-96 rounded-full bg-[#55B521]/15 blur-3xl" />
-        <div className="login-decor pointer-events-none absolute bottom-0 right-0 h-80 w-80 rounded-full bg-[#6CBF2A]/10 blur-3xl" />
-
-        <section className="login-premium-left relative hidden min-h-screen flex-col justify-center overflow-hidden bg-white px-10 py-8 lg:flex xl:px-16">
-          <div className="absolute inset-y-0 right-0 w-1/2 opacity-40 [background-image:radial-gradient(circle_at_center,rgba(108,191,42,0.28)_1px,transparent_1px)] [background-size:28px_28px]" />
-          <div className="absolute -right-24 top-16 h-[620px] w-[300px] rounded-[999px] border border-[#6CBF2A]/10 blur-[1px]" />
-          <div className="absolute -right-10 top-0 h-full w-1/2 bg-[linear-gradient(110deg,transparent_0%,rgba(108,191,42,0.08)_100%)]" />
-
-          <div className="relative z-10 animate-[fadeIn_700ms_ease-out_both]">
-            <Image src="/Logo2.svg" alt="Wazza" width={210} height={48} priority className="login-brand-left h-auto w-40 xl:w-48" />
-            <div className="login-hero-copy mt-10 max-w-xl">
-              <div className="login-premium-pill mb-3 inline-flex items-center gap-2 rounded-full border border-[#6CBF2A]/20 bg-[#6CBF2A]/10 px-3.5 py-1.5 text-sm font-semibold text-[#2d7d12] shadow-sm">
-                <Sparkles className="h-4 w-4" /> Plataforma SaaS premium
-              </div>
-              <h1 className="login-headline text-[3rem] font-black leading-[1.02] tracking-[-0.06em] text-[#0e1c2a] xl:text-[3.55rem]">
-                Integre.<br />Automatize.<br />Escale <span className="text-[#55B521]">sem limites.</span>
-              </h1>
-              <p className="login-subtitle mt-5 max-w-lg text-base leading-7 text-slate-600">Acesse o poder do Wazza e conecte seus sistemas com segurança, inteligência e alta performance.</p>
-            </div>
+    <main className="login-page workspace-login">
+      <div className="workspace-login-grid">
+        <section className="workspace-login-brand">
+          <Link href="/login" className="workspace-login-wordmark" aria-label="Wazza">
+            <Image src="/Logo.svg" alt="" width={44} height={44} priority />
+            <span>Wazza</span>
+          </Link>
+          <div className="workspace-login-message">
+            <h1>Atendimento pelo WhatsApp</h1>
+            <p>Conversas, automações e trabalho em equipe no mesmo lugar.</p>
           </div>
-
-          <div className="login-benefits relative z-10 mt-12 grid max-w-2xl grid-cols-3 gap-3">
-            {benefits.map((benefit) => {
-              const Icon = benefit.icon;
-              return (
-                <article key={benefit.title} className="login-benefit-card group rounded-[22px] border border-slate-200/80 bg-white/90 p-4 shadow-[0_16px_42px_rgba(15,23,42,0.07)] backdrop-blur transition duration-300 hover:-translate-y-1 hover:border-[#6CBF2A]/35 hover:shadow-[0_22px_60px_rgba(85,181,33,0.16)]">
-                  <div className="login-benefit-icon mb-3 flex h-9 w-9 items-center justify-center rounded-2xl bg-gradient-to-br from-[#6CBF2A]/16 to-[#55B521]/8 text-[#389713] transition duration-300 group-hover:scale-105 group-hover:bg-[#6CBF2A]/15">
-                    <Icon className="h-[18px] w-[18px]" />
-                  </div>
-                  <h2 className="text-sm font-bold text-[#0e1c2a]">{benefit.title}</h2>
-                  <p className="login-benefit-desc mt-1 text-sm leading-5 text-slate-600">{benefit.description}</p>
-                </article>
-              );
-            })}
-          </div>
+          <div className="workspace-login-art" aria-hidden="true" />
         </section>
 
-        <section className="login-form-shell relative flex min-h-dvh items-start justify-center px-4 py-0 sm:px-8 lg:px-10">
-          <form className="login-card login-premium-card mb-6 w-full max-w-[540px] overflow-visible animate-[fadeInUp_650ms_ease-out_both] rounded-[30px] border border-white/80 bg-white p-6 shadow-[0_28px_90px_rgba(15,23,42,0.14)] backdrop-blur-xl sm:p-8 xl:p-10" onSubmit={onSubmit}>
+        <section className="workspace-login-form">
+          <form className="workspace-login-card" onSubmit={onSubmit}>
             <div className="login-card-header text-center">
               <Image src="/Logo.svg" alt="Wazza" width={82} height={68} priority className="login-card-logo mx-auto h-[43px] w-[43px] object-contain drop-shadow-sm" />
               <h2 className="login-card-title mt-3 text-3xl font-black tracking-[-0.035em] text-[#0e1c2a] sm:text-[2rem]">Entrar no Wazza</h2>
@@ -134,7 +97,6 @@ export default function LoginPage() {
                 <span className="login-input-wrap group flex h-[52px] items-center gap-2.5 rounded-2xl border border-slate-200 bg-white px-4 shadow-sm transition duration-300 focus-within:border-[#6CBF2A] focus-within:shadow-[0_0_0_4px_rgba(108,191,42,0.14)]">
                   <LockKeyhole className="h-5 w-5 text-[#4a9f1c] transition group-focus-within:text-[#55B521]" />
                   <input id="password" type="password" minLength={8} value={password} onChange={(event) => setPassword(event.target.value)} required placeholder="••••••••" className="h-full w-full border-0 bg-transparent text-base text-[#0e1c2a] outline-none placeholder:text-slate-400" />
-                  <Eye className="h-5 w-5 text-slate-400" aria-hidden="true" />
                 </span>
               </label>
             </div>
@@ -152,7 +114,7 @@ export default function LoginPage() {
 
             <div className="login-captcha mt-4 flex justify-center"><TurnstileWidget key={turnstileKey} action="login" token={turnstileToken} onToken={setTurnstileToken} onError={setError} /></div>
 
-            <button type="submit" className="login-submit group mt-4 flex h-[52px] w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-[#55B521] to-[#43a114] px-4 text-base font-bold text-white shadow-[0_16px_34px_rgba(85,181,33,0.28)] transition duration-300 hover:-translate-y-0.5 hover:shadow-[0_22px_44px_rgba(85,181,33,0.34)] active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-60" disabled={isLoading || !turnstileToken}>
+            <button type="submit" className="login-submit group mt-4 flex h-[52px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-700 px-4 text-base font-bold text-white shadow-[0_16px_34px_rgba(85,181,33,0.28)] transition duration-300 hover:-translate-y-0.5 hover:shadow-[0_22px_44px_rgba(85,181,33,0.34)] active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-60" disabled={isLoading || !turnstileToken}>
               {isLoading ? 'Entrando...' : 'Entrar'} <ArrowRight className="h-5 w-5 transition duration-300 group-hover:translate-x-1" />
             </button>
 
