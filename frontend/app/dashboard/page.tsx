@@ -123,6 +123,14 @@ function getConversationHref(conversation: Conversation) {
   return '/chat';
 }
 
+function getGreeting() {
+  const hour = new Date().getHours();
+
+  if (hour >= 5 && hour < 12) return 'Bom dia';
+  if (hour >= 12 && hour < 18) return 'Boa tarde';
+  return 'Boa noite';
+}
+
 const cardClassName =
   'workspace-surface rounded-xl border border-slate-200/80 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.03)]';
 
@@ -240,6 +248,7 @@ export default function DashboardPage() {
   const [conversationsError, setConversationsError] = useState<string | null>(null);
   const [flowsError, setFlowsError] = useState<string | null>(null);
   const [isCreateFlowOpen, setIsCreateFlowOpen] = useState(false);
+  const [greeting, setGreeting] = useState('Olá');
   const [mounted, setMounted] = useState(false);
   const [showWelcomeToast, setShowWelcomeToast] = useState(false);
   const [activePanel, setActivePanel] = useState<DetailPanelKey>(null);
@@ -313,6 +322,7 @@ export default function DashboardPage() {
   }, []);
 
   useEffect(() => {
+    setGreeting(getGreeting());
     setMounted(true);
   }, []);
 
@@ -444,10 +454,12 @@ export default function DashboardPage() {
         </div>
       ) : null}
       <div className="mx-auto w-full min-w-0 max-w-[1600px] space-y-5">
-      <div className="workspace-overview-header flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+      <div className="flex flex-col gap-4 border-b border-slate-200/70 pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
-          <h1>Visão geral</h1>
-          <p className="mt-2 text-sm">Acompanhe suas conversas e automações no período selecionado.</p>
+          <h1 className="text-xl font-semibold leading-tight tracking-[-0.02em] text-slate-950 md:text-2xl">
+            {greeting}, Gabriel <span className="text-lg">👋</span>
+          </h1>
+          <p className="mt-1 text-[13px] leading-5 text-slate-500">Aqui está o resumo das suas conversas hoje.</p>
         </div>
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:flex-nowrap">
           <span className="sr-only">Período</span>
