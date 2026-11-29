@@ -6,7 +6,6 @@
   --workspace-border: #dce5e0;
   --workspace-action: #0b7057;
   --workspace-action-hover: #085440;
-  --workspace-accent: #9fe6ba;
   --workspace-soft: #e5f3ec;
   --workspace-dark: #102c25;
   --workspace-radius: 14px;
@@ -87,20 +86,6 @@
   padding-top: 8px;
 }
 
-.workspace-overview-header {
-  padding: clamp(20px, 3vw, 34px);
-  border-radius: 18px;
-  background:
-    radial-gradient(ellipse at 90% 0%, #225b48 0%, transparent 62%),
-    var(--workspace-dark);
-  color: white;
-}
-
-.workspace-overview-header p {
-  color: #c5ded3;
-}
-
-.workspace-overview-header h1,
 .workspace-page-header h1 {
   margin: 0;
   font-size: clamp(1.75rem, 2.9vw, 2.6rem);
@@ -111,16 +96,6 @@
 
 .workspace-page-header h1 {
   color: var(--workspace-ink);
-}
-
-.workspace-overview-header button.bg-emerald-600 {
-  background: var(--workspace-accent);
-  color: var(--workspace-dark);
-  box-shadow: none;
-}
-
-.workspace-overview-header button.bg-emerald-600:hover {
-  background: #c6f3d6;
 }
 
 .workspace-page-header button.bg-emerald-600,
