@@ -523,7 +523,7 @@ def _choice_options_payload(options: Any) -> tuple[dict[str, Any], ...]:
 
 class ChoiceNodeExecutor(BaseNodeExecutor):
     def execute(
-        self, db, *, snapshot, session, node, runtime_input
+        self, db, *, snapshot, session, node, runtime_input, display_only=False
     ) -> NodeExecutionResult:
         node_id = str(node["id"])
         data = self._node_data(node)
@@ -556,6 +556,8 @@ class ChoiceNodeExecutor(BaseNodeExecutor):
                 len(resolved_options) if isinstance(resolved_options, list) else None,
             )
         options = _dynamic_choice_options(data, render_context) if dynamic else (node.get("options") or data.get("options") or [])
+        if display_only and not options:
+            return NodeExecutionResult(status="wait")
         if dynamic and not options:
             has_empty_transition = any(
                 str(edge.get("source")) == node_id
@@ -671,9 +673,10 @@ class ChoiceNodeExecutor(BaseNodeExecutor):
             session=session,
             event_type=FlowV2EventType.CHOICE_SHOWN,
             node_id=node_id,
-            payload={"node_id": node_id, "option_ids": option_ids},
+            payload={"node_id": node_id, "option_ids": option_ids,
+                     "phone_number_id": runtime_input.metadata.get("phone_number_id")},
         )
-        row_id = resolve_runtime_choice_key(runtime_input.metadata)
+        row_id = None if display_only else resolve_runtime_choice_key(runtime_input.metadata)
         logger.info(
             "event=runtime_v2_choice_trace stage=choice_node_lookup status=found reason=choice_node_located "
             "session_id=%s node_id=%s current_node_id=%s waiting_for_choice=%s runtime_choice_key=%s",
@@ -720,6 +723,7 @@ class ChoiceNodeExecutor(BaseNodeExecutor):
                 "node_id": node_id,
                 "node_type": "choice",
                 "display_mode": display_mode,
+                "menu_event_index": getattr(session, "last_event_index", None),
                 "interactive_type": "list" if display_mode == "list" else "button",
             }
             if rendered_header is not None:

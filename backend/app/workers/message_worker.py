@@ -246,6 +246,7 @@ def _pick_message(payload: dict[str, Any]) -> dict[str, Any] | None:
             "message_id": str(payload.get("message_id") or "").strip(),
             "name": str(payload.get("name") or "Cliente").strip(),
             "phone_number_id": str(payload.get("phone_number_id") or "").strip(),
+            "reply_to_message_id": payload.get("reply_to_message_id"),
             "interactive_type": interactive_type or None,
             "interactive_reply_id": selected_row_id or None,
             "interactive_reply_title": selected_title or None,
@@ -534,7 +535,8 @@ def process_incoming_message(payload: dict[str, Any]) -> None:
                     selected_flow.published_version_id,
                 )
             if selected_flow and resolve_flow_runtime(selected_flow) == "v2":
-                bind_conversation_to_flow(db, conversation=persisted_conversation, flow=selected_flow)
+                if not (parsed.get("interactive_type") or parsed.get("type") == "interactive"):
+                    bind_conversation_to_flow(db, conversation=persisted_conversation, flow=selected_flow)
                 flow_v2_session_filters = {
                     "tenant_id": str(tenant.id),
                     "flow_version_id": str(selected_flow.published_version_id),
@@ -565,6 +567,7 @@ def process_incoming_message(payload: dict[str, Any]) -> None:
                     input_message_id=correlation_id,
                     metadata={
                         "source": "message_worker",
+                        "reply_to_message_id": parsed.get("reply_to_message_id"),
                         "job_id": payload.get("job_id"),
                         "message_type": parsed.get("type") or "text",
                         "phone_number_id": phone_number_id,

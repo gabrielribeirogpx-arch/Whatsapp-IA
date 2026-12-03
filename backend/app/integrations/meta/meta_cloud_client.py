@@ -51,7 +51,8 @@ class MetaCloudClient:
             logger.warning("[META API CIRCUIT OPEN] tenant_id=%s phone_number_id=%s", context.get("tenant_id"), phone_number_id)
             raise MetaApiError("Integração WhatsApp temporariamente indisponível.", status_code=503) from exc
 
-        for attempt in range(1, 4):
+        attempts = 1 if method == "POST" and context.get("flow_send_source") == "flow_v2:choice" else 3
+        for attempt in range(1, attempts + 1):
             try:
                 async with httpx.AsyncClient(timeout=self.timeout) as client:
                     response = await client.request(method, url, headers=headers, **kwargs)
@@ -62,7 +63,7 @@ class MetaCloudClient:
                 record_success(circuit_key)
                 return response.json()
             except (httpx.TimeoutException, httpx.TransportError) as exc:
-                if attempt == 3:
+                if attempt == attempts:
                     logger.error(
                         "[META API ERROR] transport tenant_id=%s provider_id=%s template_id=%s graph_endpoint=%s phone_number_id=%s status_code=%s token_hash=%s token_length=%s detail=%s",
                         context.get("tenant_id"),

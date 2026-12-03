@@ -21,6 +21,7 @@ from app.db.session import SessionLocal
 from app.core.redis_client import get_redis_client
 from sqlalchemy import select
 
+from app.flow_v2.whatsapp_menu import send_menu
 from app.models import Tenant
 from app.models.conversation import Conversation
 from app.models.message import Message
@@ -1076,7 +1077,8 @@ def send_whatsapp_message(*, message_data: dict[str, Any]) -> None:
                     len(options or []),
                     json.dumps(outbound_payload_context(message_data), sort_keys=True),
                 )
-                meta_response = send_interactive_list_via_meta(
+                meta_response = send_menu(
+                    send_interactive_list_via_meta, db_factory=SessionLocal, message=message_data,
                     to=phone,
                     body_text=text,
                     sections=sections,
@@ -1110,7 +1112,8 @@ def send_whatsapp_message(*, message_data: dict[str, Any]) -> None:
                     len(buttons or []) if isinstance(buttons, list) else 0,
                     json.dumps(outbound_payload_context(message_data), sort_keys=True),
                 )
-                meta_response = send_buttons_message_via_meta(
+                meta_response = send_menu(
+                    send_buttons_message_via_meta, db_factory=SessionLocal, message=message_data,
                     to=phone,
                     body_text=text,
                     buttons=buttons,
@@ -1126,6 +1129,9 @@ def send_whatsapp_message(*, message_data: dict[str, Any]) -> None:
                     phone_number_id=resolved_phone_number_id,
                     context=context,
                 )
+            if flow_send_source == "flow_v2:choice" and meta_response is None:
+                logger.info("event=wa_menu_delivery_suppressed job_id=%s", job_id)
+                return
             logger.info(
                 "[WORKER AFTER META] provider_id=%s phone_number_id=%s status=%s message_id_hash=%s success=%s",
                 provider_id,

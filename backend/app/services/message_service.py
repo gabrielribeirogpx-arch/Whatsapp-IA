@@ -169,6 +169,9 @@ def normalize_meta_message(payload: dict[str, Any]) -> list[dict[str, str | None
                     "selected_row_id": interactive_reply_id or None,
                     "selected_title": interactive_reply_title or None,
                 }
+                reply_context = message.get("context")
+                if message_type == "interactive" and isinstance(reply_context, dict) and isinstance(reply_context.get("id"), str):
+                    normalized_message["reply_to_message_id"] = reply_context["id"]
                 logger.info(
                     "event=meta_webhook_interactive_pipeline stage=normalize_meta_message correlation_id=%s "
                     "message.type=%s interactive.type=%s button_reply.id=%s interactive_reply_id=%s "
