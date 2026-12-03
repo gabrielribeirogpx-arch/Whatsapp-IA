@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "snapshot_schema_version": 1,
+  "version": "flow_v2_snapshot_v1",
+  "start_node_id": "menu",
+  "nodes": [
+    {
+      "data": {
+        "content": "Primeira",
+        "is_terminal": true,
+        "text": "Primeira"
+      },
+      "id": "left",
+      "type": "message"
+    },
+    {
+      "data": {
+        "content": "Segunda",
+        "is_terminal": true,
+        "text": "Segunda"
+      },
+      "id": "right",
+      "type": "message"
+    },
+    {
+      "data": {
+        "isStart": true,
+        "options": [
+          {
+            "id": "left",
+            "label": "Primeira",
+            "sourceHandle": "left"
+          },
+          {
+            "id": "right",
+            "label": "Segunda",
+            "sourceHandle": "right"
+          }
+        ],
+        "text": "Escolha"
+      },
+      "id": "menu",
+      "type": "choice"
+    }
+  ],
+  "edges": [
+    {
+      "id": "menu-left",
+      "source": "menu",
+      "sourceHandle": "left",
+      "target": "left"
+    },
+    {
+      "id": "menu-right",
+      "source": "menu",
+      "sourceHandle": "right",
+      "target": "right"
+    }
+  ],
+  "hash": "74fe60a57b6d718690459e0901351d7a58813e1b43f3abb9e394c6d7e5b59357"
+}
