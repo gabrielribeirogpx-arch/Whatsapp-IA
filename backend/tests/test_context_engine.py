@@ -1,9 +1,13 @@
+from pathlib import Path
 from types import SimpleNamespace
 
 from app.context_engine import ContextLimits, UnifiedContextEngine
 from app.context_engine.context_sources import ConversationSource
 from app.context_engine.sanitizer import sanitize_metadata
 from app.services.execution_budget_service import ExecutionBudget
+
+
+SERVICES_DIR = Path(__file__).resolve().parents[1] / "app" / "services"
 
 
 def test_unified_context_engine_minimal_build():
@@ -53,20 +57,20 @@ def test_unified_context_engine_budget_reduces_context():
 
 
 def test_ai_agent_service_wires_unified_context_engine():
-    source = open("backend/app/services/ai_agent_service.py", encoding="utf-8").read()
+    source = (SERVICES_DIR / "ai_agent_service.py").read_text(encoding="utf-8")
     assert "UnifiedContextEngine" in source
     assert "unified_context_engine" in source
 
 
 def test_supervisor_uses_unified_context_engine_through_context_builder():
-    source = open("backend/app/services/supervisor_service.py", encoding="utf-8").read()
-    builder = open("backend/app/services/context_builder_service.py", encoding="utf-8").read()
+    source = (SERVICES_DIR / "supervisor_service.py").read_text(encoding="utf-8")
+    builder = (SERVICES_DIR / "context_builder_service.py").read_text(encoding="utf-8")
     assert "build_context" in source
     assert "UnifiedContextEngine" in builder
     assert "_legacy_build_context" in builder
 
 
 def test_context_builder_fallback_is_preserved():
-    builder = open("backend/app/services/context_builder_service.py", encoding="utf-8").read()
+    builder = (SERVICES_DIR / "context_builder_service.py").read_text(encoding="utf-8")
     assert "unified_context_engine_failed" in builder
     assert "return _legacy_build_context" in builder
