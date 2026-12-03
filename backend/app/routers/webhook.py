@@ -542,7 +542,8 @@ async def _process_meta_webhook(request: Request, db: Session) -> dict[str, str]
                 )
                 selected_flow = active_builder_flow
                 selected_flow_reason = "builder_active_overrides_stale_conversation_flow"
-                bind_conversation_to_flow(db, conversation=conversation, flow=active_builder_flow)
+                if incoming_type != "interactive" or resolve_flow_runtime(active_builder_flow) != "v2":
+                    bind_conversation_to_flow(db, conversation=conversation, flow=active_builder_flow)
             if should_resolve_flow and selected_flow is None:
                 resolved_flow = resolve_flow_for_message(
                     db=db,
@@ -553,7 +554,8 @@ async def _process_meta_webhook(request: Request, db: Session) -> dict[str, str]
                 if resolved_flow:
                     selected_flow = resolved_flow
                     selected_flow_reason = "message_trigger_resolved_flow"
-                    bind_conversation_to_flow(db, conversation=conversation, flow=resolved_flow)
+                    if incoming_type != "interactive" or resolve_flow_runtime(resolved_flow) != "v2":
+                        bind_conversation_to_flow(db, conversation=conversation, flow=resolved_flow)
                 else:
                     logger.info("[FALLBACK ROUTING] tenant=%s conversation=%s", conversation.tenant_id, conversation.id)
 
@@ -590,6 +592,7 @@ async def _process_meta_webhook(request: Request, db: Session) -> dict[str, str]
                     input_message_id=message_id,
                     metadata={
                         "source": "webhook",
+                        "reply_to_message_id": incoming.get("reply_to_message_id"),
                         "message_type": incoming_type,
                         "phone_number_id": phone_number_id,
                         "interactive_type": incoming.get("interactive_type"),

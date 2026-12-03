@@ -4,6 +4,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from uuid import NAMESPACE_URL, uuid5
 from app.flow_v2.actions import ScheduleDelayAction, SendChoiceButtonsAction, SendMessageAction
+from app.flow_v2.contracts import FlowV2EventType
 from app.flow_v2.data_collection import APPOINTMENT_ERROR_MESSAGES, validate_data_collection
 from app.flow_v2.executors._legacy import BaseNodeExecutor, NodeExecutionResult
 logger = logging.getLogger(__name__)
@@ -74,7 +75,13 @@ class RuntimeV2DataCollectionExecutor(BaseNodeExecutor):
                 mode = 'buttons' if data.get('display_mode', 'buttons') == 'buttons' and len(options) <= 3 else 'list'
                 buttons = tuple({'type': 'reply', 'reply': {'id': str(o['id']), 'title': str(o['label'])[:20]}} for o in options[:3])
                 sections = ({'title': 'Opções', 'rows': [{'id': str(o['id']), 'title': str(o['label'])[:24]} for o in options[:10]]},)
-                actions.append(SendChoiceButtonsAction(tenant_id=session.tenant_id, session_id=session.id, external_user_id=runtime_input.external_user_id, conversation_id=runtime_input.conversation_id, contact_id=runtime_input.contact_id, text=prompt, node_id=node_id, options=tuple({'id': str(o['id']), 'label': str(o['label'])} for o in options), buttons=buttons, sections=sections, display_mode=mode, metadata={'node_type': 'data_collection'}))
+                menu_metadata = {**runtime_input.metadata, "node_type": "data_collection", "node_id": node_id}
+                if menu_metadata.get("phone_number_id") or menu_metadata.get("source") in {"webhook", "message_worker", "message_router"}:
+                    shown = self.event_store.append(db, session=session, event_type=FlowV2EventType.CHOICE_SHOWN,
+                        node_id=node_id, payload={"option_ids": [str(item["id"]) for item in options],
+                                                 "phone_number_id": menu_metadata.get("phone_number_id")})
+                    menu_metadata["menu_event_index"] = shown.event_index
+                actions.append(SendChoiceButtonsAction(tenant_id=session.tenant_id, session_id=session.id, external_user_id=runtime_input.external_user_id, conversation_id=runtime_input.conversation_id, contact_id=runtime_input.contact_id, text=prompt, node_id=node_id, options=tuple({'id': str(o['id']), 'label': str(o['label'])} for o in options), buttons=buttons, sections=sections, display_mode=mode, metadata=menu_metadata))
             else:
                 actions.append(SendMessageAction(tenant_id=session.tenant_id, session_id=session.id, external_user_id=runtime_input.external_user_id, conversation_id=runtime_input.conversation_id, contact_id=runtime_input.contact_id, text=prompt, metadata={'node_type': 'data_collection', 'node_id': node_id, 'purpose': 'initial_prompt'}))
             if timeout_at:

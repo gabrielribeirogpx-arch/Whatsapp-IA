@@ -54,3 +54,19 @@ O [registro nativo](../../backend/app/flow_v2/node_registry.py) define os tipos 
 - **Marketplace.** O menu de escolha mantém o contrato após o ciclo de instalação da fixture. A leitura de instalações históricas aceita procedência desconhecida. [Menu](../../backend/tests/test_marketplace_real_assets.py) e [instalação](../../backend/tests/test_official_marketplace_provenance.py)
 
 Os exemplos representam subconjuntos dos contratos. Para avaliar uma mudança futura, comparar resultados por ID, tratar as falhas de referência e incluir fixtures de outros formatos ou versões com procedência documentada. A reconstrução integral de PostgreSQL exige a origem de schema descrita na [linha de base](baseline.md).
+
+## Respostas a menus do WhatsApp após republicação
+
+O worker de envio reserva uma tentativa por sessão e apresentação do menu antes de chamar o provedor. Ao receber um ID de mensagem da Meta, registra a associação com a conta WhatsApp, o tenant, o contato, a conversa, o fluxo, a sessão, a revisão, o nó em espera e as opções realmente enviadas. O armazenamento usa a chave única já existente em `flow_v2_idempotency_keys`. Uma resposta de aceite do provedor permite identificar o menu; a entrega ao aparelho depende do canal.
+
+O ingresso conserva a referência do menu em `messages[].context.id`. Ao clicar em uma opção, o cliente só avança se a referência e a opção corresponderem ao mesmo checkpoint ainda em espera. A validação usa a janela de inatividade de 30 minutos já definida para sessões de fluxo e também respeita o vencimento próprio de uma coleta. Uma conversa nova começa na publicação vigente.
+
+Uma referência ausente ou desconhecida pode gerar uma nova apresentação do menu atual. O código renderiza diretamente o nó de escolha elegível. Numa coleta de dados já em espera, preserva o dado pendente e o timer. Para iniciar uma nova espera, exige uma escolha estática no ponto inicial da publicação. Se o início exigir uma operação, faltar uma opção disponível ou o atendimento estiver humano ou encerrado, o callback termina sem acionar o fluxo. Uma nova seleção é necessária para avançar. Um aviso de timeout após o POST deixa a tentativa com resultado desconhecido e impede o reenvio automático desse menu.
+
+Para repetir com PostgreSQL ou SQLite descartável, usar dados sintéticos e Meta simulada. A suíte versionada usa o ambiente SQLite do PR01:
+
+```bash
+bash scripts/test-baseline.sh backend -k whatsapp_menu_receipts
+```
+
+**Implantação e reversão.** A verificação depende do conjunto de API, workers de entrada e workers de saída atualizado. Coordenar a atualização desses processos e a drenagem das filas para evitar versões mistas. Menus emitidos antes da adoção podem não ter uma referência recuperável. Para uma reversão, suspender o processamento de callbacks e reconciliar envios de resultado desconhecido antes de reativar consumidores antigos. O rollback do código dispensa alteração do schema. O registro de idempotência conserva identificadores técnicos e IDs de opções sujeitos à política de retenção da plataforma.

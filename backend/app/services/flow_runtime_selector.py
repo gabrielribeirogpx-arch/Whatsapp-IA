@@ -14,6 +14,7 @@ from app.flow_v2.contracts import resolve_runtime_choice_key
 from app.observability.runtime_choice_trace import runtime_exit, runtime_trace
 from app.flow_v2.runtime_worker import FlowV2InputEvent, FlowV2RuntimeWorker, FlowV2WorkerResult
 from app.flow_v2.models import FlowV2Session
+from app.flow_v2.whatsapp_menu import locked_conversation, offer_current_menu, resolve_reply
 from app.models import Conversation
 from app.models.flow import Flow
 from app.services.queue import enqueue_send_message
@@ -245,7 +246,8 @@ class FlowRuntimeSelector:
         runtime_metadata = dict(metadata or {})
         runtime_metadata.setdefault("tenant_id", str(tenant_id))
         runtime_metadata.setdefault("flow_id", str(flow.id))
-        runtime_metadata.setdefault("flow_version_id", str(flow.published_version_id))
+        version_id = flow.published_version_id
+        runtime_metadata.setdefault("flow_version_id", str(version_id))
         runtime_metadata.setdefault("conversation_id", str(conversation.id) if conversation else None)
         runtime_metadata.setdefault("contact_id", str(contact_id) if contact_id else None)
         runtime_metadata.setdefault("flow_runtime_selector", FLOW_RUNTIME_SELECTOR)
@@ -253,7 +255,29 @@ class FlowRuntimeSelector:
         # avoiding an unnecessary second identity lookup, this makes ordinary
         # text replies resume DataCollection just like interactive replies.
         active_session = None
-        if hasattr(db, "execute"):
+        whatsapp_choice = runtime_metadata.get("source") in {"webhook", "message_worker"} and (
+            runtime_metadata.get("message_type") == "interactive" or runtime_metadata.get("interactive_type")
+            or resolve_runtime_choice_key(runtime_metadata)
+        )
+        if whatsapp_choice:
+            conversation = locked_conversation(db, tenant_id, getattr(conversation, "id", None), contact_id, phone)
+            flow = db.scalar(select(Flow).where(Flow.id == flow.id, Flow.tenant_id == tenant_id,
+                             Flow.is_active.is_(True), Flow.is_deleted.is_(False), Flow.deleted_at.is_(None),
+                             Flow.runtime == FLOW_RUNTIME_V2).with_for_update(read=True).execution_options(populate_existing=True))
+            if not conversation or not flow or conversation.current_flow_id not in (None, flow.id):
+                return FlowRuntimeDispatchResult(runtime=runtime, automation_skipped=True)
+            bind_conversation_to_flow(db, conversation=conversation, flow=flow)
+            active_session, refresh = resolve_reply(db, flow=flow, conversation=conversation, metadata=runtime_metadata,
+                                                   option=resolve_runtime_choice_key(runtime_metadata), message_id=input_message_id)
+            if active_session is None:
+                if refresh:
+                    adapter = self.runtime_worker.channel_adapter if self.runtime_worker else WhatsAppAdapter(client=_enqueue_whatsapp_text)
+                    offer_current_menu(db, flow=flow, conversation=conversation, metadata=runtime_metadata, adapter=adapter)
+                return FlowRuntimeDispatchResult(runtime=runtime, automation_skipped=True)
+            version_id = active_session.flow_version_id
+            runtime_metadata["flow_version_id"] = str(version_id)
+            runtime_metadata["_flow_v2_session_id"] = str(active_session.id)
+        elif hasattr(db, "execute"):
             active_session = db.execute(
                 select(FlowV2Session)
                 .where(
@@ -296,7 +320,7 @@ class FlowRuntimeSelector:
             "[V2 FLOW SELECTED]\ntenant_id=%s\nflow_id=%s\nflow_version_id=%s\nreason=%s",
             tenant_id,
             flow.id,
-            flow.published_version_id,
+            version_id,
             selection_reason,
         )
         logger.info(
@@ -311,7 +335,7 @@ class FlowRuntimeSelector:
         )
         runtime_trace(logger, "flow_runtime_selector", metadata=runtime_metadata,
                       correlation_id=input_message_id, conversation_id=getattr(conversation, "id", None),
-                      flow_id=getattr(flow, "id", None), flow_version_id=flow.published_version_id)
+                      flow_id=getattr(flow, "id", None), flow_version_id=version_id)
         logger.info(
             "event=meta_webhook_interactive_pipeline stage=flow_runtime_selector input_message_id=%s "
             "message.type=%s interactive.type=%s button_reply.id=%s interactive_reply_id=%s "
@@ -335,7 +359,7 @@ class FlowRuntimeSelector:
             db,
             FlowV2InputEvent(
                 tenant_id=tenant_id,
-                flow_version_id=flow.published_version_id,
+                flow_version_id=version_id,
                 external_user_id=phone,
                 message_text=message_text,
                 contact_id=contact_id,
@@ -350,7 +374,7 @@ class FlowRuntimeSelector:
             "[FLOW RUNTIME SELECTOR] runtime=v2 tenant_id=%s flow_id=%s flow_version_id=%s conversation_id=%s session_id=%s emitted_events=%s",
             tenant_id,
             flow.id,
-            flow.published_version_id,
+            version_id,
             getattr(conversation, "id", None),
             result.runtime_output.session_id,
             result.runtime_output.emitted_event_count,
