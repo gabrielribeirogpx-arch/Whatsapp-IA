@@ -50,7 +50,7 @@ def build_version() -> str:
 
 
 def redis_connection() -> Redis:
-    return Redis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379/0"), decode_responses=True)
+    return Redis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379/0"), decode_responses=False)
 
 
 def make_job_envelope(job_type: str, payload: dict[str, Any], *, tenant_id: Any = None, idempotency_key: str | None = None, trace_id: str | None = None, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -169,7 +169,13 @@ def reap_stuck_jobs(queue_names: list[str] | None = None) -> int:
                 except NoSuchJobError:
                     registry.remove(job_id)
                     continue
-                except (UnicodeDecodeError, UnicodeError, ValueError, TypeError, AttributeError) as exc:
+                except UnicodeError as exc:
+                    logger.warning(
+                        "event=rq_job_decode_error_preserved queue=%s registry=%s job_id=%s error=%s",
+                        name, registry_cls.__name__, job_id, type(exc).__name__,
+                    )
+                    continue
+                except (ValueError, TypeError, AttributeError) as exc:
                     _remove_unreadable_job(queue, registry, registry_cls.__name__, job_id, exc)
                     continue
                 if not job:

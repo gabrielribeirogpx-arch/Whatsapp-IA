@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import desc, func, select, update
+from sqlalchemy import desc, inspect, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.flow_v2.delay_contract import normalize_delay_nodes
@@ -26,6 +26,7 @@ from app.models.flow_session import FlowSession
 from app.services.delay_queue_service import enqueue_delay
 from app.services.cache_service import TTL_FLOW_SECONDS, cache_aside_json
 from app.services.flow_analytics_service import record_flow_event
+from app.services import dispatch_authority
 from app.services.queue import enqueue_send_message
 from app.utils.phone import normalize_phone
 from app.services.flow_session_service import FlowSessionService
@@ -1101,6 +1102,7 @@ def _get_current_flow_runtime(db: Session, flow: Flow, tenant_id: uuid.UUID, flo
     runtime = _load_flow_version_runtime(flow=flow, tenant_id=tenant_id, flow_version=runtime_version)
     nodes = runtime.get("nodes")
     edges = runtime.get("edges")
+    runtime["flow_version_id"] = resolved["flow_version_id"]
     runtime["nodes"] = nodes if isinstance(nodes, list) else []
     runtime["edges"] = edges if isinstance(edges, list) else []
     return runtime
@@ -2142,6 +2144,53 @@ def _flow_send_trace(
         _current_stack_trace(),
     )
 
+def _v1_scope(db: Session, conversation: Conversation, flow: Flow, runtime: FlowSession | None, *, legacy_id=None) -> dict:
+    """Only the server's persisted conversation can bind a V1 send."""
+    if not dispatch_authority.enabled():
+        return {"session_id": legacy_id or getattr(runtime, "id", None)}
+    def persisted(row):
+        state = inspect(row, raiseerr=False)
+        return (state is not None and state.session is db and state.persistent
+                and state.identity == (row.id,) and row not in db.deleted)
+
+    if (not isinstance(conversation, Conversation) or not persisted(conversation)
+            or flow.tenant_id != conversation.tenant_id or not conversation.phone_number):
+        raise dispatch_authority.ReconciliationRequired("dispatch_conversation_unverified")
+    if runtime is not None and (
+        not isinstance(runtime, FlowSession) or not persisted(runtime)
+        or runtime.tenant_id != conversation.tenant_id or runtime.flow_id != flow.id
+        or (runtime.conversation_id and runtime.conversation_id != str(conversation.id))
+        or (runtime.user_identifier and runtime.user_identifier != conversation.phone_number)
+        or not (runtime.conversation_id or runtime.user_identifier)
+    ):
+        raise dispatch_authority.ReconciliationRequired("dispatch_session_mismatch")
+    if runtime is None or not runtime.conversation_id:
+        # A phone-only lookup of the newest row is insufficient when there is a tie.
+        with db.no_autoflush:
+            other = db.scalar(select(Conversation.id).where(
+                Conversation.tenant_id == conversation.tenant_id,
+                Conversation.phone_number == conversation.phone_number,
+                Conversation.id != conversation.id,
+            ).limit(1))
+        if other is not None:
+            raise dispatch_authority.ReconciliationRequired("dispatch_conversation_ambiguous")
+    return {"conversation": conversation, "session_id": getattr(runtime, "id", None)}
+
+
+def _enqueue_v1(payload: dict, context: dict) -> str | None:
+    if dispatch_authority.enabled():
+        conversation = context.get("conversation")
+        if (not isinstance(conversation, Conversation) or not inspect(conversation).persistent
+                or conversation.tenant_id != payload["tenant_id"] or conversation.phone_number != payload["phone"]):
+            raise dispatch_authority.ReconciliationRequired("dispatch_conversation_unverified")
+        # bind() verifies the committed owner and the single active line again.
+        payload["conversation_id"] = str(conversation.id)
+    job_id = enqueue_send_message(payload)
+    if not job_id and dispatch_authority.enabled():
+        raise RuntimeError("flow_enqueue_refused")
+    return job_id
+
+
 def _send_flow_whatsapp_message(tenant: Tenant, phone: str, text: str, **flow_context: Any) -> str | None:
     content = (text or "").strip()
     if not content:
@@ -2180,10 +2229,12 @@ def _send_flow_whatsapp_message(tenant: Tenant, phone: str, text: str, **flow_co
             "flow_executor": str(flow_context.get("flow_executor") or "_send_flow_whatsapp_message"),
             "flow_send_source": str(flow_context.get("flow_send_source") or "_send_flow_whatsapp_message"),
         })
-        job_id = enqueue_send_message(payload)
+        job_id = _enqueue_v1(payload, flow_context)
         print(f"[FLOW SEND RESULT] job_id={job_id}")
         return str(job_id) if job_id is not None else None
     except Exception as error:
+        if dispatch_authority.enabled():
+            raise
         print(f"[FLOW ERROR] {error}")
         logger.exception("[FLOW SEND] Falha inesperada ao enviar mensagem no flow")
         return None
@@ -2280,9 +2331,11 @@ def _send_flow_interactive_buttons(tenant: Tenant, phone: str, text: str, button
             len(buttons or []),
             _safe_payload_json(payload),
         )
-        job_id = enqueue_send_message(payload)
+        job_id = _enqueue_v1(payload, flow_context)
         print(f"[FLOW BUTTON SEND RESULT] job_id={job_id}")
     except Exception as error:
+        if dispatch_authority.enabled():
+            raise
         print(f"[FLOW BUTTON ERROR] {error} — usando fallback texto em fila")
         _send_flow_whatsapp_message(tenant=tenant, phone=phone, text=text, **flow_context)
 
@@ -2320,7 +2373,7 @@ def _send_flow_interactive_list(tenant: Tenant, phone: str, text: str, sections:
             "flow_send_source": str(flow_context.get("flow_send_source") or "_send_flow_interactive_list"),
         }
         logger.info(
-            "[CHOICE LIST ENQUEUED] flow_id=%s session_id=%s node_id=%s node_type=%s message_type=%s interactive_type=%s options_count=%s payload_summary=%s",
+            "[CHOICE LIST PREPARED] flow_id=%s session_id=%s node_id=%s node_type=%s message_type=%s interactive_type=%s options_count=%s payload_summary=%s",
             payload.get("flow_id"),
             payload.get("session_id"),
             payload.get("node_id"),
@@ -2330,8 +2383,10 @@ def _send_flow_interactive_list(tenant: Tenant, phone: str, text: str, sections:
             len(options or []),
             _payload_summary(payload),
         )
-        return enqueue_send_message(payload)
+        return _enqueue_v1(payload, flow_context)
     except Exception:
+        if dispatch_authority.enabled():
+            raise
         logger.exception("[CHOICE LIST ENQUEUE ERROR] flow_id=%s node_id=%s", flow_context.get("flow_id"), flow_context.get("node_id"))
         return _send_flow_whatsapp_message(tenant=tenant, phone=phone, text=text, **flow_context)
 
@@ -2519,10 +2574,17 @@ def run_until_wait_node(
     session: Conversation,
     start_node_id: uuid.UUID | None,
     incoming_text: str | None = None,
+    *,
+    flow_session: FlowSession | None = None,
 ) -> FlowNode | VersionedFlowNode | None:
     logger.info("[MANYCHAT ENGINE START] start_node_id=%s", start_node_id)
     session_service = FlowSessionService(db)
-    flow_session, _ = session_service.get_runtime_session(session.tenant_id, session.phone_number, flow)
+    if flow_session is None:
+        flow_session, _ = session_service.get_runtime_session(session.tenant_id, session.phone_number, flow)
+        graph_revision = runtime_graph.get("flow_version_id")
+        if flow_session and graph_revision and str(flow_session.flow_version_id) != graph_revision:
+            # A restart on a newer publication must not write to the previous session.
+            flow_session = None
     node = _get_node(db=db, node_id=start_node_id, tenant_id=session.tenant_id, runtime_graph=runtime_graph) if start_node_id else None
     normalized_input = _normalize_text(incoming_text or "")
     choice_target_trace: dict[str, Any] | None = None
@@ -2551,6 +2613,7 @@ def run_until_wait_node(
                     session=session,
                     start_node_id=runtime_current_node_id,
                     incoming_text=incoming_text,
+                    flow_session=flow_session,
                 )
             logger.warning("[FLOW CONTINUATION LOST_STATE] session_id=%s incoming_text_present=true", getattr(session, "id", None))
             return None
@@ -2760,7 +2823,7 @@ def run_until_wait_node(
                     options=choice_options,
                     flow_id=flow.id,
                     flow_version_id=getattr(flow_session, "flow_version_id", None),
-                    session_id=getattr(flow_session, "id", None) or session.id,
+                    **_v1_scope(db, session, flow, flow_session, legacy_id=getattr(flow_session, "id", None) or session.id),
                     node_id=current_node_uuid,
                     node_type=node_type,
                     flow_engine="legacy",
@@ -2843,7 +2906,7 @@ def run_until_wait_node(
             phone = getattr(session, "phone_number", None) or getattr(session, "user_identifier", None)
             body_text = str(node_data.get("body_text") or node_data.get("content") or "").strip()
             if tenant and phone and body_text and buttons:
-                _send_flow_interactive_buttons(tenant=tenant, phone=phone, text=body_text, buttons=buttons, flow_id=flow.id, flow_version_id=getattr(flow_session, "flow_version_id", None), session_id=session.id, node_id=current_node_uuid, node_type=node_type)
+                _send_flow_interactive_buttons(tenant=tenant, phone=phone, text=body_text, buttons=buttons, flow_id=flow.id, flow_version_id=getattr(flow_session, "flow_version_id", None), **_v1_scope(db, session, flow, flow_session, legacy_id=session.id), node_id=current_node_uuid, node_type=node_type)
             _log_session_node_transition(
                 "BEFORE",
                 flow_session=flow_session,
@@ -3103,23 +3166,25 @@ def run_until_wait_node(
                             logger.info("[MANYCHAT ADVANCE] from=%s to=%s", _node_get(node, "id"), _edge_target(next_edge) if next_edge else None)
                             node = _get_node(db=db, node_id=_edge_target(next_edge), tenant_id=session.tenant_id, runtime_graph=runtime_graph) if next_edge else None
                             continue
-                        _send_flow_whatsapp_message(
+                        job_id = _send_flow_whatsapp_message(
                             tenant=tenant,
                             phone=phone,
                             text=text,
                             flow_id=flow.id,
                             flow_version_id=getattr(flow_session, "flow_version_id", None),
-                            session_id=getattr(flow_session, "id", None),
+                            **_v1_scope(db, session, flow, flow_session),
                             node_id=current_node_uuid,
                             node_type=node_type,
                             flow_engine="legacy",
                             flow_executor="run_until_wait_node",
                             flow_send_source="run_until_wait_node:message",
                         )
-                        logger.info("[MANYCHAT MESSAGE SENT] node_id=%s", _node_get(node, "id"))
+                        if not job_id:
+                            raise RuntimeError("flow_enqueue_refused")
+                        logger.info("[MANYCHAT MESSAGE QUEUED] node_id=%s", _node_get(node, "id"))
                         if choice_target_trace and choice_target_trace.get("target_node_id") == str(current_node_uuid):
                             logger.info(
-                                "[CHOICE TARGET MESSAGE SENT] flow_id=%s session_id=%s target_node_id=%s target_node_type=%s target_node_content=%s",
+                                "[CHOICE TARGET MESSAGE QUEUED] flow_id=%s session_id=%s target_node_id=%s target_node_type=%s target_node_content=%s",
                                 flow.id,
                                 getattr(flow_session, "id", None),
                                 current_node_uuid,
@@ -3555,7 +3620,7 @@ def _send_start_message_on_session_restart(
             text=text,
             flow_id=flow.id,
             flow_version_id=getattr(runtime_session, "flow_version_id", None),
-            session_id=getattr(runtime_session, "id", None),
+            **_v1_scope(db, conversation, flow, runtime_session),
             node_id=start_node_id,
             node_type=node_type,
             flow_engine="legacy",
@@ -3577,7 +3642,7 @@ def _send_start_message_on_session_restart(
             )
             return runtime_session
         logger.info(
-            "[FLOW START MESSAGE SENT] node_id=%s text_preview=%s",
+            "[FLOW START MESSAGE QUEUED] node_id=%s text_preview=%s",
             start_node_id,
             _text_preview(text),
         )
@@ -3684,6 +3749,28 @@ def process_flow_engine(
         saved_current_node_id = _parse_uuid(runtime_session.variables.get("current_node_id"))
 
     session_flow_version_id = _parse_uuid(getattr(runtime_session, "flow_version_id", None)) if runtime_session else None
+    published_version_id = _parse_uuid(getattr(flow, "published_version_id", None))
+    if runtime_session and not session_flow_version_id and (session_active or saved_current_node_id is not None):
+        logger.warning("[FLOW SESSION BLOCKED] missing revision session_id=%s", runtime_session.id)
+        return None
+    if session_active:
+        bound_conversation = getattr(runtime_session, "conversation_id", None)
+        if bound_conversation and str(bound_conversation) != str(conversation.id):
+            logger.warning("[FLOW SESSION BLOCKED] conversation mismatch session_id=%s", runtime_session.id)
+            return None
+        # Historical V1 rows can lack a conversation FK. Recency alone cannot
+        # identify the owner when another active row also matches this scope.
+        other_active = db.scalar(select(FlowSession.id).where(
+            FlowSession.tenant_id == conversation.tenant_id,
+            FlowSession.user_identifier == user_identifier,
+            FlowSession.flow_id == flow.id,
+            FlowSession.id != runtime_session.id,
+            FlowSession.status.in_(("running", "active")),
+            or_(FlowSession.conversation_id.is_(None), FlowSession.conversation_id == str(conversation.id)),
+        ).limit(1))
+        if other_active is not None:
+            logger.warning("[FLOW SESSION BLOCKED] ambiguous historical session flow_id=%s", flow.id)
+            return None
     runtime_graph = _get_current_flow_runtime(db=db, flow=flow, tenant_id=conversation.tenant_id, flow_version_id=session_flow_version_id)
 
     forced_node_id = _parse_uuid(force_node) if force_node else None
@@ -3999,14 +4086,8 @@ def process_flow_engine(
 
     path = "START" if start_path_selected else "CONTINUE"
 
-    published_version_id = _parse_uuid(getattr(flow, "published_version_id", None))
     if path == "CONTINUE":
         logger.info("[FLOW CONTINUE PATH]")
-        if runtime_session and published_version_id and _parse_uuid(getattr(runtime_session, "flow_version_id", None)) != published_version_id:
-            runtime_session.flow_version_id = published_version_id
-            db.add(runtime_session)
-            logger.info("[FLOW VERSION UPDATED_PRESERVING_NODE]")
-
         run_until_wait_node(
             db=db,
             flow=flow,
@@ -4014,6 +4095,7 @@ def process_flow_engine(
             session=conversation,
             start_node_id=saved_current_node_id,
             incoming_text=user_message_text,
+            flow_session=runtime_session,
         )
         conversation.mode = "flow"
         conversation.current_flow = flow.id
@@ -4027,6 +4109,8 @@ def process_flow_engine(
         return None
 
     logger.info("[FLOW START PATH]")
+    if session_flow_version_id and session_flow_version_id != published_version_id:
+        runtime_graph = _get_current_flow_runtime(db=db, flow=flow, tenant_id=conversation.tenant_id)
     if runtime_session is not None:
         _log_choice_runtime_marker(
             "[FLOW RESTART DETECTED]",

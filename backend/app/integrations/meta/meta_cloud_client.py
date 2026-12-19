@@ -3,9 +3,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from contextlib import nullcontext
 from typing import Any
 
 import httpx
+
+from app.services import dispatch_authority, outbound_attempt
 
 from app.services.circuit_breaker_service import CircuitBreakerOpen, check_circuit, record_failure, record_success
 
@@ -45,6 +48,21 @@ class MetaCloudClient:
         }
         phone_number_id = context.get("phone_number_id") or endpoint_path.strip("/").split("/", 1)[0] or "unknown"
         circuit_key = f"whatsapp:{context.get('tenant_id') or 'global'}:{phone_number_id}"
+        operation = context.get("send_operation_id")
+        if operation:
+            if method != "POST" or endpoint_path != f"/{phone_number_id}/messages":
+                raise ValueError("Protected send requires a messages endpoint")
+            correlate = os.getenv("WAZZA_STATUS_RECEIPTS") == "1"
+            accepted_id, tag = outbound_attempt.prepare(
+                context["tenant_id"], operation, phone_number_id, kwargs["json"],
+                provider_id=context.get("provider_id"), waba_id=context.get("waba_id"), enable_tag=correlate,
+                history=context.get("history_origin") if correlate else None,
+            )
+            if accepted_id:
+                return {"messages": [{"id": accepted_id}]}
+            if tag:
+                kwargs["json"] = {**kwargs["json"], "biz_opaque_callback_data": str(tag)}
+
         try:
             cb_meta = check_circuit(circuit_key)
         except CircuitBreakerOpen as exc:
@@ -54,15 +72,28 @@ class MetaCloudClient:
         for attempt in range(1, 4):
             try:
                 async with httpx.AsyncClient(timeout=self.timeout) as client:
-                    response = await client.request(method, url, headers=headers, **kwargs)
+                    gate = dispatch_authority.permit(context, kwargs["json"]) if operation else nullcontext()
+                    with gate:
+                        if operation:
+                            outbound_attempt.claim(context["tenant_id"], operation)
+                        request = client.request(method, url, headers=headers, **kwargs)
+                        if operation:
+                            response = await asyncio.wait_for(request, timeout=15)
+                        else:
+                            response = await request
                 if response.status_code >= 400:
                     if response.status_code == 429 or response.status_code >= 500:
                         record_failure(circuit_key, reason=f"meta_status:{response.status_code}")
                     self._raise_api_error(response, endpoint_path, context)
+                data = response.json()
+                if operation:
+                    if not 200 <= response.status_code < 300:
+                        raise outbound_attempt.ReconciliationRequired("provider_status_unconfirmed")
+                    outbound_attempt.confirm(context["tenant_id"], operation, data)
                 record_success(circuit_key)
-                return response.json()
+                return data
             except (httpx.TimeoutException, httpx.TransportError) as exc:
-                if attempt == 3:
+                if operation or attempt == 3:
                     logger.error(
                         "[META API ERROR] transport tenant_id=%s provider_id=%s template_id=%s graph_endpoint=%s phone_number_id=%s status_code=%s token_hash=%s token_length=%s detail=%s",
                         context.get("tenant_id"),

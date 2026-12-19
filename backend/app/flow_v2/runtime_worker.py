@@ -11,7 +11,7 @@ from app.flow_v2.actions import RuntimeAction, action_from_effect
 from app.flow_v2.channel_adapter import ChannelAdapter
 from app.flow_v2.contracts import RuntimeInput, RuntimeOutput
 from app.flow_v2.dead_letter import FlowV2DeadLetterQueue
-from app.flow_v2.executor import FlowV2Executor
+from app.flow_v2.executor import FlowV2Executor, CompletedWithoutRestart
 from app.observability.runtime_choice_trace import runtime_trace
 
 logger = logging.getLogger(__name__)
@@ -71,6 +71,7 @@ class FlowV2RuntimeWorker:
     ) -> None:
         self.executor = executor or FlowV2Executor()
         self.channel_adapter = channel_adapter
+        self.completed_text_adapter = None
         self.dead_letter_queue = dead_letter_queue or FlowV2DeadLetterQueue()
 
     def process(self, db: Session, input_event: FlowV2InputEvent | RuntimeInput) -> FlowV2WorkerResult:
@@ -84,6 +85,8 @@ class FlowV2RuntimeWorker:
         )
         try:
             runtime_output = self.executor.handle_input(db, runtime_input)
+        except CompletedWithoutRestart:
+            raise
         except Exception as exc:
             logger.exception(
                 "[V2 SNAPSHOT] worker_failed tenant_id=%s flow_version_id=%s error_type=%s error=%s",
@@ -138,9 +141,17 @@ class FlowV2RuntimeWorker:
                 len(actions) == 0,
             )
         deliveries: list[dict[str, Any]] = []
-        if self.channel_adapter is not None:
+        adapter=self.channel_adapter
+        if self.completed_text_adapter is not None and runtime_output.status=="completed" and runtime_output.emitted_event_count:
+            from app.flow_v2.actions import SendMessageAction
+            if all(type(a) is SendMessageAction and not a.media_url for a in actions):
+                adapter=self.completed_text_adapter
+        if getattr(self, "require_staged_text", False) and (adapter is None or adapter is not self.completed_text_adapter):
+            from app.services.text_checkpoint import ImpureExecution
+            raise ImpureExecution("checkpoint_non_atomic_delivery")
+        if adapter is not None:
             try:
-                deliveries = [self.channel_adapter.dispatch(action) for action in actions]
+                deliveries = [adapter.dispatch(action) for action in actions]
             except Exception as exc:
                 logger.exception(
                     "event=runtime_v2_choice_trace stage=delivery status=failed reason=send_message_exception "

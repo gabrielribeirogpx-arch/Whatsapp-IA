@@ -38,6 +38,10 @@ class MessageOut(BaseModel):
         from_attributes = True
 
 
+class InboxIntentRequest(BaseModel):
+    message: str | None = Field(default=None, min_length=1, max_length=4096)
+
+
 class SendMessageRequest(BaseModel):
     phone: str = Field(min_length=6, max_length=32)
     message: str = Field(min_length=1, max_length=4096)

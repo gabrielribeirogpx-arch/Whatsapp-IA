@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Request
 
 from app.core.whatsapp_config import WHATSAPP_VERIFY_TOKEN
+from app.services.webhook_capture import capture_if_enabled
 from app.services.webhook_ingress import enqueue_webhook_payload
 
 router = APIRouter()
@@ -18,6 +19,8 @@ async def verify_webhook(request: Request):
 
 @router.post("/webhook")
 async def receive_message(request: Request):
+    if await capture_if_enabled(request):
+        return {"status": "received"}
     # Compatibility endpoint retained for provider registrations that still use
     # /api/webhook.  It must share the canonical ingress: the former handler
     # extracted only `text` messages and silently replaced every interactive

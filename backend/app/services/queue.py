@@ -20,6 +20,7 @@ except ImportError:
 
 from app.db.session import SessionLocal
 from app.models import FailedMessage, Tenant
+from app.services import dispatch_authority
 from app.services.cache_service import check_rate_limit
 from app.services.message_origin_trace import log_message_origin_trace
 from app.services.job_queue_service import enqueue_profiled_job, make_job_envelope, on_job_failure
@@ -72,8 +73,8 @@ def _runtime_commit() -> str:
     return completed.stdout.strip() or "unknown"
 
 
-def get_queue(name: str | None = None) -> Queue:
-    redis_conn = Redis.from_url(REDIS_URL, decode_responses=True)
+def get_queue(name: str | None = None, *, timeout=None) -> Queue:
+    redis_conn = Redis.from_url(REDIS_URL, decode_responses=True, socket_timeout=timeout, socket_connect_timeout=timeout)
     return Queue(name=name or SEND_QUEUE_NAME, connection=redis_conn)
 
 
@@ -175,10 +176,12 @@ def _on_send_failure(job, connection, type_, value, traceback) -> None:  # noqa:
     )
 
 
-def enqueue_send_message(message_data: dict[str, Any]) -> str | None:
+def enqueue_send_message(message_data: dict[str, Any], *, inbox_operation=None, dispatch_queue=None, turn_receipt=None) -> str | None:
     tenant_id = message_data.get("tenant_id")
     trace = TraceContext.from_mapping(message_data if isinstance(message_data, dict) else {})
-    record_event(None, trace, TraceEventType.JOB_ENQUEUED, metadata={"queue": "send", "payload": message_data})
+    v1_dispatch = dispatch_authority.enabled() and message_data.get("flow_engine") == "legacy"
+    if dispatch_queue is None and not v1_dispatch:
+        record_event(None, trace, TraceEventType.JOB_ENQUEUED, metadata={"queue": "send", "payload": message_data})
 
     phone = str(message_data.get("phone") or "")
     correlation_id = str(message_data.get("correlation_id") or message_data.get("message_id") or "n/a")
@@ -202,7 +205,7 @@ def enqueue_send_message(message_data: dict[str, Any]) -> str | None:
         logger.warning("event=queue_send_skip correlation_id=%s tenant_id=%s phone=%s job_id=%s stage=send_enqueue reason=missing_phone", correlation_id, tenant_id, "n/a", "n/a")
         return None
 
-    queue = get_queue(SEND_QUEUE_NAME)
+    queue = dispatch_queue if dispatch_queue is not None else get_queue(SEND_QUEUE_NAME)
 
     passthrough_keys = (
         "flow_id",
@@ -325,9 +328,21 @@ def enqueue_send_message(message_data: dict[str, Any]) -> str | None:
         _runtime_commit(),
     )
 
+    if dispatch_authority.enabled() and os.getenv("WAZZA_SEND_RECEIPTS") != "1":
+        raise RuntimeError("dispatch_requires_durable_attempts")
+    if os.getenv("WAZZA_SEND_RECEIPTS") == "1":
+        # Mint one identifier per queued send, independent of conversation/trace IDs.
+        payload["send_operation_id"] = str(inbox_operation or uuid.uuid4())
+        if dispatch_authority.enabled() and inbox_operation is None:
+            with SessionLocal.begin() as db:
+                dispatch_authority.bind(db, payload["send_operation_id"], payload)
+                if turn_receipt is not None:
+                    from app.services.receipt_text_turn import bind
+                    bind(db, turn_receipt, payload["send_operation_id"], payload)
     job = queue.enqueue(
         "app.workers.send_worker.send_whatsapp_message",
         message_data=make_job_envelope("whatsapp_send", payload, tenant_id=payload.get("tenant_id"), idempotency_key=str(payload.get("idempotency_key") or payload.get("message_id") or payload.get("correlation_id") or uuid.uuid4()), trace_id=payload.get("trace_id") or payload.get("correlation_id")),
+        job_id=payload.get("send_operation_id"),
         retry=Retry(max=3, interval=[5, 15, 45]) if Retry else None,
         job_timeout=90,
         failure_ttl=86400,
@@ -335,6 +350,13 @@ def enqueue_send_message(message_data: dict[str, Any]) -> str | None:
         on_failure=_on_send_failure,
     )
 
+    if v1_dispatch and dispatch_queue is None:
+        if not getattr(job, "id", None):
+            raise RuntimeError("flow_enqueue_refused")
+        record_event(None, trace, TraceEventType.JOB_ENQUEUED, metadata={"queue": "send", "operation_id": str(job.id)})
+    if dispatch_queue is not None:
+        record_event(None, trace, TraceEventType.JOB_ENQUEUED,
+                     metadata={"queue": "send", "operation_id": str(inbox_operation)})
     api_commit = _runtime_commit()
     logger.info(
         "[FLOW QUEUE ENQUEUE] job_id=%s flow_id=%s session_id=%s node_id=%s sequence_number=%s message_text=%s api_commit=%s",

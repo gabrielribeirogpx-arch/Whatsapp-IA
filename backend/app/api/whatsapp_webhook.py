@@ -2,6 +2,7 @@ import os
 
 from fastapi import APIRouter, Query, Request
 
+from app.services.webhook_capture import capture_if_enabled
 from app.services.webhook_ingress import enqueue_webhook_payload
 
 router = APIRouter()
@@ -25,6 +26,8 @@ def verify(
 
 @router.post("/webhook/whatsapp")
 async def receive(request: Request):
+    if await capture_if_enabled(request):
+        return {"status": "received"}
     # Alias legado para integradores antigos.
     # Mesmo princípio do endpoint canônico: ACK imediato + enqueue assíncrono.
     enqueued, _ = await enqueue_webhook_payload(request)

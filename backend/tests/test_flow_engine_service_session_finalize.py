@@ -34,6 +34,11 @@ class _FakeDB:
     def execute(self, _statement):
         return _ExecuteResult(self.conversation)
 
+    def scalar(self, statement):
+        # This fixture has only the active session being continued.
+        assert statement.column_descriptions[0]["entity"] is flow_engine_service.FlowSession
+        return None
+
     def add(self, value):
         self.added.append(value)
 

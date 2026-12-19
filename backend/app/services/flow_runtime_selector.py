@@ -152,6 +152,7 @@ def _enqueue_whatsapp_text(
     conversation_id: Any | None = None,
     contact_id: Any | None = None,
     metadata: dict[str, Any] | None = None,
+    turn_receipt=None, stage_db=None,
 ) -> dict[str, Any]:
     metadata = dict(metadata or {})
     resolved_tenant_id = _compact_string(tenant_id) or _compact_string(metadata.get("tenant_id"))
@@ -190,7 +191,11 @@ def _enqueue_whatsapp_text(
         recipient_id,
         sorted(metadata.keys()),
     )
-    job_id = enqueue_send_message(payload)
+    if stage_db is not None:
+        from app.services.text_outbox import stage
+        op=stage(stage_db,turn_receipt,payload)
+        return {"status":"staged","job_id":op,"type":"text","channel":"whatsapp"}
+    job_id = enqueue_send_message(payload, turn_receipt=turn_receipt) if turn_receipt is not None else enqueue_send_message(payload)
     runtime_trace(logger, "send_enqueue", metadata=metadata,
                   correlation_id=payload.get("correlation_id"), conversation_id=resolved_conversation_id,
                   session_id=resolved_session_id, flow_id=payload.get("flow_id"),
@@ -203,7 +208,7 @@ def _enqueue_whatsapp_text(
         "message_enqueued" if job_id else "enqueue_returned_no_job_id",
         resolved_session_id, payload.get("node_id"), metadata.get("runtime_choice_key"), job_id,
     )
-    return {"status": "queued", "channel": "whatsapp", "type": "text", "recipient_id": recipient_id, "tenant_id": payload.get("tenant_id")}
+    return {**({"job_id":job_id} if turn_receipt is not None else {}), "status": "queued", "channel": "whatsapp", "type": "text", "recipient_id": recipient_id, "tenant_id": payload.get("tenant_id")}
 
 
 class FlowRuntimeSelector:
@@ -224,6 +229,7 @@ class FlowRuntimeSelector:
         contact_id: UUID | None = None,
         input_message_id: str | None = None,
         metadata: dict[str, Any] | None = None,
+        turn_receipt=None, strict_text=False,
     ) -> FlowRuntimeDispatchResult:
         runtime = resolve_flow_runtime(flow)
         if is_conversation_human(conversation):
@@ -328,9 +334,21 @@ class FlowRuntimeSelector:
             runtime_metadata.get("current_node_id") or "n/a",
             runtime_metadata.get("next_node_id") or "n/a",
         )
+        from functools import partial
+        client = _enqueue_whatsapp_text if turn_receipt is None else partial(_enqueue_whatsapp_text, turn_receipt=turn_receipt)
         worker = self.runtime_worker or FlowV2RuntimeWorker(
-            channel_adapter=WhatsAppAdapter(client=_enqueue_whatsapp_text),
+            channel_adapter=WhatsAppAdapter(client=client),
         )
+        if turn_receipt is not None and self.runtime_worker is None:
+            from app.models.flow import FlowVersion
+            from app.services.text_outbox import enabled
+            if enabled():
+                version=db.get(FlowVersion, flow.published_version_id)
+                nodes=(version.snapshot or {}).get("nodes",[]) if version else []
+                if nodes and all(n.get("type")=="message" for n in nodes):
+                    worker.completed_text_adapter=WhatsAppAdapter(client=partial(_enqueue_whatsapp_text,turn_receipt=turn_receipt,stage_db=db))
+        if strict_text:
+            worker.require_staged_text = True
         result = worker.process(
             db,
             FlowV2InputEvent(

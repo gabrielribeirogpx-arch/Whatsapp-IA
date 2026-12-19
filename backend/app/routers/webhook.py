@@ -36,6 +36,7 @@ from app.models.flow_session import FINAL_SESSION_STATUSES, FlowSession
 from app.utils.phone import normalize_phone
 from app.utils.text import normalize_text
 from app.services.queue import enqueue_send_message
+from app.services.webhook_capture import capture_if_enabled
 from app.services.webhook_ingress import enqueue_webhook_payload
 from app.observability import TraceContext, TraceEventType, record_event
 from app.services.tenant_service import resolve_tenant_by_phone_number_id
@@ -324,7 +325,10 @@ async def _parse_webhook_payload(request: Request) -> dict:
 
 
 async def _process_meta_webhook(request: Request, db: Session) -> dict[str, str]:
-    payload = await _parse_webhook_payload(request)
+    return await process_meta_payload(await _parse_webhook_payload(request), db)
+
+
+async def process_meta_payload(payload: dict, db: Session, *, human_terminal=None, turn_receipt=None, preparation=None) -> dict[str, str]:
     if not payload:
         return {"status": "ignored"}
 
@@ -337,6 +341,7 @@ async def _process_meta_webhook(request: Request, db: Session) -> dict[str, str]
         logger.info("Evento ignorado: payload sem mensagens processáveis")
         return {"status": "ignored"}
 
+    human_records = []
     processed_any = False
 
     for incoming in messages_data:
@@ -373,8 +378,13 @@ async def _process_meta_webhook(request: Request, db: Session) -> dict[str, str]
                 phone_number_id,
             )
             message_id = (incoming.get("message_id") or "").strip()
+            if preparation and not preparation.begin(db,tenant_id,normalized_phone,phone_number_id,message_id):
+                return {"status":"retained"}
             was_inserted = register_processed_message(db=db, tenant_id=tenant_id, message_id=message_id)
             if not was_inserted:
+                if preparation:
+                    preparation.dedup_conflict(db)
+                    return {"status":"retained"}
                 logger.info("Mensagem duplicada ignorada tenant_id=%s phone=%s message_id=%s", tenant_id, normalized_phone, message_id)
                 continue
 
@@ -440,6 +450,7 @@ async def _process_meta_webhook(request: Request, db: Session) -> dict[str, str]
 
             logger.info("Salvando mensagem de entrada phone=%s conversation_id=%s", normalized_phone, conversation.id)
             inbound_message = Message(
+                **({"id":preparation.bound["message"]} if preparation else {}),
                 tenant_id=conversation.tenant_id,
                 conversation_id=conversation.id,
                 text=incoming_message,
@@ -452,7 +463,10 @@ async def _process_meta_webhook(request: Request, db: Session) -> dict[str, str]
                 created_at=datetime.utcnow(),
             )
             db.add(inbound_message)
-            db.commit()
+            if preparation:
+                preparation.finish(db,inbound_message,conversation,"webhook")
+            else:
+                db.commit()
             db.refresh(inbound_message)
             message_payload = {
                 "event": "message",
@@ -502,6 +516,10 @@ async def _process_meta_webhook(request: Request, db: Session) -> dict[str, str]
                     },
                 )
 
+            if preparation:
+                from app.services.text_checkpoint import run_prepared
+                run_prepared(db,turn_receipt)
+                continue
             should_resolve_flow = conversation.mode != "flow" and (
                 conversation.current_flow_id is None or conversation.current_node_id is None
             )
@@ -579,7 +597,8 @@ async def _process_meta_webhook(request: Request, db: Session) -> dict[str, str]
                         incoming.get("selected_title"),
                         incoming_message,
                     )
-                FlowRuntimeSelector().dispatch(
+                from app.services.text_checkpoint import execute_or_dispatch
+                result = execute_or_dispatch(inbound_message, FlowRuntimeSelector().dispatch,
                     db=db,
                     flow=selected_flow,
                     tenant_id=conversation.tenant_id,
@@ -588,6 +607,7 @@ async def _process_meta_webhook(request: Request, db: Session) -> dict[str, str]
                     conversation=conversation,
                     contact_id=contact.id if contact else None,
                     input_message_id=message_id,
+                    **({"turn_receipt":turn_receipt} if turn_receipt is not None else {}),
                     metadata={
                         "source": "webhook",
                         "message_type": incoming_type,
@@ -644,11 +664,20 @@ async def _process_meta_webhook(request: Request, db: Session) -> dict[str, str]
                     dedupe_bucket_seconds=3,
                 )
 
-            handle_incoming_message(db, inbound_message, conversation)
+            if human_terminal and selected_flow is None and active_session is None:
+                evidence = handle_incoming_message(db, inbound_message, conversation, return_human_log=True)
+                if evidence is not None:
+                    human_records.append((phone_number_id, message_id, inbound_message, evidence))
+            else:
+                handle_incoming_message(db, inbound_message, conversation)
 
             logger.info("Evento processado telefone=%s conteúdo=%s", normalized_phone, incoming_message)
         except Exception as exc:
             db.rollback()
+            if turn_receipt is not None:
+                # The captured turn may already have a bound effect. Keep uncertainty
+                # visible without emitting an unrelated fallback from the exception handler.
+                raise
             print("[FLOW EXECUTION ERROR]", exc)
             logger.exception(
                 "[WEBHOOK ERROR] failed to process message_id=%s phone=%s error=%s",
@@ -668,6 +697,8 @@ async def _process_meta_webhook(request: Request, db: Session) -> dict[str, str]
                 logger.exception("Falha ao enviar fallback do webhook")
             continue
 
+    for record in human_records:
+        human_terminal(db, *record)
     db.commit()
     return {"status": "message processed" if processed_any else "ignored"}
 
@@ -702,6 +733,8 @@ async def verify(request: Request, db: Session = Depends(get_db)):
 
 @router.post("/webhook")
 async def webhook(request: Request, db: Session = Depends(get_db)):
+    if await capture_if_enabled(request):
+        return {"status": "received"}
     # Endpoint canônico de entrada Meta: ACK imediato + enqueue no worker.
     # Mantemos esse endpoint sem prefixo porque já é usado por integrações atuais.
     trace = TraceContext()
@@ -712,6 +745,8 @@ async def webhook(request: Request, db: Session = Depends(get_db)):
 
 @router.post("/webhook/meta")
 async def webhook_meta(request: Request, db: Session = Depends(get_db)):
+    if await capture_if_enabled(request):
+        return {"status": "received"}
     try:
         return await _process_meta_webhook(request=request, db=db)
     except Exception as e:

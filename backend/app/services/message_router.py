@@ -43,7 +43,7 @@ def _resolve_triggered_flow(db: Session, tenant_id, incoming_text: str, *, allow
     if default_flow and allow_default_auto_start:
         return default_flow
     return None
-def handle_incoming_message(db: Session, message: Message, conversation: Conversation):
+def handle_incoming_message(db: Session, message: Message, conversation: Conversation, *, return_human_log=False):
     mode = conversation.mode or "bot"
     base_log_data = {
         "tenant_id": conversation.tenant_id,
@@ -57,14 +57,14 @@ def handle_incoming_message(db: Session, message: Message, conversation: Convers
 
     if is_conversation_human(conversation):
         print("[HUMAN MODE] automação desabilitada; runtime não executado")
-        log_conversation_event(
+        event = log_conversation_event(
             db,
             {
                 **base_log_data,
                 "flow_step": conversation.conversation_state,
             },
         )
-        return None
+        return event if return_human_log else None
 
     session_service = FlowSessionService(db)
     active_flow_for_state = get_active_visual_flow(db=db, tenant_id=conversation.tenant_id)
