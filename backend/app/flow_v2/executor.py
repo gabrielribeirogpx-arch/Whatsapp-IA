@@ -134,6 +134,10 @@ CHOICE_REPLY_METADATA_KEYS = frozenset(
 )
 
 
+class CompletedWithoutRestart(Exception):
+    """An explicit no-op for a protected receipt, distinct from a duplicate input."""
+
+
 class FlowV2Executor:
     """The single Runtime V2 executor.
 
@@ -279,6 +283,8 @@ class FlowV2Executor:
                 session.status,
                 session.current_node_id,
             )
+            if getattr(db, "info", {}).get("v2_record_no_restart"):
+                raise CompletedWithoutRestart(session.id)
             return RuntimeOutput(
                 session_id=session.id,
                 status=FlowV2SessionStatus.COMPLETED,
@@ -524,7 +530,13 @@ class FlowV2Executor:
                     self._is_delay_resumed(runtime_input) and node_type == "delay",
                     node_id == "bccab03d-830a-4dc1-9e67-bcadf5666eee",
                 )
-                result = self.node_registry.get(node_type).execute(
+                handler = self.node_registry.get(node_type)
+                if getattr(db, "info", {}).get("v2_text_only"):
+                    from app.flow_v2.node_executors import MessageNodeExecutor
+                    from app.services.text_checkpoint import ImpureExecution
+                    if type(handler) is not MessageNodeExecutor:
+                        raise ImpureExecution("unsupported_node_executor")
+                result = handler.execute(
                     db,
                     snapshot=snapshot,
                     session=session,

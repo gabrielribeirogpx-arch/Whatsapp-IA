@@ -23,8 +23,10 @@ from sqlalchemy import select
 
 from app.models import Tenant
 from app.models.conversation import Conversation
-from app.models.message import Message
 from app.services.idempotency_service import register_processed_message
+from app.services import outbound_history
+from app.services import dispatch_authority
+from app.services.outbound_attempt import ReconciliationRequired
 from app.services.message_origin_trace import log_message_origin_trace
 from app.services.whatsapp_message_service import (
     mark_provider_auth_error,
@@ -259,25 +261,11 @@ def _record_outbound_message(*, db, tenant_id: uuid.UUID, phone: str, text: str,
     if not conversation:
         return
 
-    outbound = Message(
-        tenant_id=tenant_id,
-        conversation_id=conversation.id,
-        text=text,
-        from_me=True,
-        sender_type=sender_type,
-    )
+    outbound = outbound_history.add_message(db, tenant=tenant_id, conversation=conversation.id,
+                                            body=text, author=sender_type)
     conversation.updated_at = outbound.created_at
-    db.add(outbound)
     db.commit()
-    try:
-        from app.schemas.chat import MessageOut
-        from app.services.realtime_service import sync_publish
-        message_payload = {"event": "message", "message": MessageOut.model_validate(outbound).model_dump(mode="json")}
-        sync_publish(f"{tenant_id}:{conversation.id}", message_payload)
-        sync_publish(f"{tenant_id}:{conversation.phone_number}", message_payload)
-        sync_publish(f"dashboard:{tenant_id}", {"refresh": ["conversations"]})
-    except Exception:
-        logger.warning("[OUTBOUND REALTIME PUBLISH FAILED] tenant_id=%s conversation_id=%s", tenant_id, conversation.id, exc_info=True)
+    _publish_outbound(outbound, phone)
     logger.info(
         "[OUTBOUND MESSAGE RECORDED] tenant_id=%s conversation_id=%s flow_id=%s node_id=%s status=sent direction=outbound flow_version_id=%s flow_session_id=%s",
         tenant_id,
@@ -287,6 +275,19 @@ def _record_outbound_message(*, db, tenant_id: uuid.UUID, phone: str, text: str,
         flow_version_id,
         flow_session_id,
     )
+
+
+def _publish_outbound(outbound, phone):
+    tenant_id, conversation_id = outbound.tenant_id, outbound.conversation_id
+    try:
+        from app.schemas.chat import MessageOut
+        from app.services.realtime_service import sync_publish
+        message_payload = {"event": "message", "message": MessageOut.model_validate(outbound).model_dump(mode="json")}
+        sync_publish(f"{tenant_id}:{conversation_id}", message_payload)
+        sync_publish(f"{tenant_id}:{phone}", message_payload)
+        sync_publish(f"dashboard:{tenant_id}", {"refresh": ["conversations"]})
+    except Exception:
+        logger.warning("[OUTBOUND REALTIME PUBLISH FAILED] tenant_id=%s conversation_id=%s", tenant_id, conversation_id, exc_info=True)
 
 
 def _remaining_lock_ttl(redis_client: Any, lock_key: str) -> int | None:
@@ -588,7 +589,7 @@ def _release_send_lock(
         logger.warning("[LOCK RELEASE] lock_key=%s tenant_id=%s phone=%s conversation_id=%s job_id=%s release_error=true", sanitize_lock_key(lock_key), tenant_id, mask_phone(phone), conversation_id or "n/a", job_id, exc_info=True)
 
 
-def send_whatsapp_message(*, message_data: dict[str, Any]) -> None:
+def send_whatsapp_message(*, message_data: dict[str, Any]) -> dict[str, str] | None:
     commit = _runtime_commit()
     print("[SEND_WORKER FILE]", __file__)
     print("[SEND_WORKER COMMIT]", commit)
@@ -598,6 +599,14 @@ def send_whatsapp_message(*, message_data: dict[str, Any]) -> None:
         return
     message_data = unwrapped
     tenant_id = str(message_data.get("tenant_id") or "")
+    if (dispatch_authority.enabled() or os.getenv("WAZZA_HOLD_UNMARKED_SENDS") == "1") and not message_data.get("send_operation_id"):
+        from app.services.dead_letter_service import record_dead_letter
+        job = get_current_job()
+        receipt = record_dead_letter("whatsapp_send", tenant_id, getattr(job, "origin", None),
+                                     "legacy_send_outcome_unverified", metadata={"rq_job_id": getattr(job, "id", None)})
+        if receipt is None:
+            raise RuntimeError("unable_to_record_legacy_hold")
+        return {"status": "requires_reconciliation", "receipt": receipt}
     phone = str(message_data.get("phone") or "")
     text = str(message_data.get("text") or "").strip()
     message_type_hint = str(message_data.get("message_type") or "").strip().lower()
@@ -958,6 +967,7 @@ def send_whatsapp_message(*, message_data: dict[str, Any]) -> None:
         provider_source = "active_provider" if active_provider else "legacy_credentials"
         meta_endpoint = f"/{resolved_phone_number_id}/messages"
         context = {
+            "send_operation_id": message_data.get("send_operation_id"),
             "tenant_id": tenant_id,
             "provider_id": provider_id,
             "token_length": len(resolved_token or ""),
@@ -976,6 +986,12 @@ def send_whatsapp_message(*, message_data: dict[str, Any]) -> None:
             "flow_executor": flow_executor,
             "flow_send_source": flow_send_source,
         }
+        sender_type = message_data.get("sender_type") or (
+            "ai" if str(message_data.get("node_type") or "").lower().startswith("ai_")
+            else "automation" if any((flow_id, flow_version_id, flow_session_id, node_id)) else None
+        )
+        if message_type == "text" and os.getenv("WAZZA_HISTORY_REPAIR") == "1":
+            context["history_origin"] = {"conversation": message_data.get("conversation_id"), "author": sender_type}
         if is_flow_message:
             logger.info(
                 "[FLOW MESSAGE PROVIDER] tenant_id=%s flow_id=%s flow_version_id=%s session_id=%s node_id=%s sequence_number=%s provider_id=%s phone_number_id=%s business_account_id=%s waba_id=%s business_id=%s token_hash=%s provider_source=%s provider_updated_at=%s message_text=%s",
@@ -1149,6 +1165,11 @@ def send_whatsapp_message(*, message_data: dict[str, Any]) -> None:
                     provider_response_context(meta_response).get("success"),
                 )
                 raise RuntimeError("Meta returned failed status for media send")
+        except dispatch_authority.Superseded:
+            return {"status": "superseded"}
+        except ReconciliationRequired as exc:
+            logger.warning("event=outbound_reconciliation_required job_id=%s reason=%s", job_id, exc)
+            return {"status": "requires_reconciliation", "reason": str(exc)}
         except MetaApiError as exc:
             if is_media_message:
                 logger.error("[META MEDIA EXCEPTION] exception=%s traceback=%s", exc, traceback.format_exc())
@@ -1214,7 +1235,7 @@ def send_whatsapp_message(*, message_data: dict[str, Any]) -> None:
         if sequence_number is not None:
             redis_client.set(last_sent_key, sequence_number)
 
-        dedupe_message_id = str(message_data.get("message_id") or message_data.get("job_id") or getattr(current_job, "id", None) or correlation_id)
+        dedupe_message_id = str(message_data.get("send_operation_id") or message_data.get("message_id") or message_data.get("job_id") or getattr(current_job, "id", None) or correlation_id)
         outbound_text = text
         if interactive_type == "cta_url":
             outbound_text = f"{text}\n[{button_text} ↗]"
@@ -1223,24 +1244,18 @@ def send_whatsapp_message(*, message_data: dict[str, Any]) -> None:
             if media_caption:
                 outbound_text = f"{media_caption}\n{outbound_text}"
         with SessionLocal() as db:
-            _record_outbound_message(
-                db=db,
-                tenant_id=tenant_uuid,
-                phone=phone,
-                text=outbound_text,
-                message_id=f"outbound:{dedupe_message_id}",
-                flow_id=flow_id,
-                flow_version_id=flow_version_id,
-                flow_session_id=flow_session_id,
-                node_id=node_id,
-                # Flow metadata proves automation. Generic queued sends remain
-                # unknown unless their producer supplied canonical authorship.
-                sender_type=(message_data.get("sender_type") or (
-                    "ai" if str(message_data.get("node_type") or "").lower().startswith("ai_")
-                    else "automation" if any((flow_id, flow_version_id, flow_session_id, node_id))
-                    else None
-                )),
-            )
+            managed, recorded = False, None
+            if message_data.get("send_operation_id"):
+                managed, recorded = outbound_history.project(db, tenant_uuid, dedupe_message_id, require_delivery=False)
+            if managed:
+                db.commit()
+                if recorded is not None:
+                    _publish_outbound(recorded, phone)
+            else:
+                _record_outbound_message(db=db, tenant_id=tenant_uuid, phone=phone,
+                                         text=outbound_text, message_id=f"outbound:{dedupe_message_id}",
+                                         flow_id=flow_id, flow_version_id=flow_version_id,
+                                         flow_session_id=flow_session_id, node_id=node_id, sender_type=sender_type)
         _record_observability_event_best_effort(trace, TraceEventType.MESSAGE_SENT, metadata={"job_id": job_id, "message_type": message_type, "node_id": node_id, "provider_id": provider_id})
         logger.info("[WORKER EXIT SUCCESS] job_id=%s", job_id)
     except Exception as exc:

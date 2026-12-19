@@ -83,6 +83,14 @@ def test_worker_rq_imports_with_signal_handler() -> None:
 
 
 def test_reap_stuck_jobs_removes_unreadable_rq_job(monkeypatch, caplog) -> None:
+    _exercise_reaper(monkeypatch, caplog, decode_error=False)
+
+
+def test_reap_stuck_jobs_preserves_binary_record_on_decode_error(monkeypatch, caplog) -> None:
+    _exercise_reaper(monkeypatch, caplog, decode_error=True)
+
+
+def _exercise_reaper(monkeypatch, caplog, *, decode_error: bool) -> None:
     removed_from_registry = []
     removed_from_queue = []
     deleted_keys = []
@@ -104,6 +112,8 @@ def test_reap_stuck_jobs_removes_unreadable_rq_job(monkeypatch, caplog) -> None:
             self.connection = connection
 
         def fetch_job(self, job_id):
+            if not decode_error:
+                raise ValueError("invalid job metadata")
             raise UnicodeDecodeError("utf-8", b"\x9c", 0, 1, "invalid start byte")
 
         def remove(self, job_id):
@@ -127,6 +137,12 @@ def test_reap_stuck_jobs_removes_unreadable_rq_job(monkeypatch, caplog) -> None:
 
     with caplog.at_level("WARNING"):
         assert job_queue_service.reap_stuck_jobs(["default"]) == 0
+
+    if decode_error:
+        assert removed_from_registry == removed_from_queue == deleted_keys == []
+        assert "event=rq_job_decode_error_preserved" in caplog.text
+        assert "event=invalid_rq_job_removed" not in caplog.text
+        return
 
     assert removed_from_registry == ["legacy-job"]
     assert removed_from_queue == ["legacy-job"]

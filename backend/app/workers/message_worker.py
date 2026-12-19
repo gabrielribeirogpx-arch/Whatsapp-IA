@@ -7,7 +7,7 @@ import os
 import subprocess
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Any, Callable
 
 from sqlalchemy import select
 
@@ -271,7 +271,7 @@ def _pick_message(payload: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
-def process_incoming_message(payload: dict[str, Any]) -> None:
+def process_incoming_message(payload: dict[str, Any], *, before_persistence: Callable[[], bool] | None = None, human_terminal=None, turn_receipt=None, preparation=None, mixed=None) -> None:
     unwrapped = unwrap_job_envelope(payload, expected_job_type="inbound_message")
     if unwrapped is None:
         return
@@ -402,8 +402,19 @@ def process_incoming_message(payload: dict[str, Any]) -> None:
             phone_number_id,
         )
 
+        # A captured receipt crosses into uncertain execution immediately before
+        # the first business write, after tenant resolution and the Redis lock.
+        if mixed and not mixed.begin(tenant.id,provider_id,phone_number_id,correlation_id):
+            return
+        if before_persistence is not None and not before_persistence():
+            return
+        if preparation and not preparation.begin(db,tenant.id,parsed.get("phone"),phone_number_id,correlation_id):
+            return
         is_new = register_processed_message(db=db, tenant_id=tenant.id, message_id=correlation_id)
         if not is_new:
+            if preparation:
+                preparation.dedup_conflict(db)
+                return
             logger.info("event=incoming_worker_skip correlation_id=%s tenant_id=%s phone=%s job_id=%s stage=incoming_worker_dedup reason=duplicate", correlation_id, tenant.id, parsed.get("phone") or "n/a", payload.get("job_id") or "n/a")
             db.commit()
             return
@@ -427,9 +438,12 @@ def process_incoming_message(payload: dict[str, Any]) -> None:
                 source="whatsapp",
             )
             db.flush()
-            db.commit()
+            if preparation is None:
+                db.commit()
             print(f"[CONTACT UPSERT COMMIT OK] contact_id={getattr(contact, 'id', None)} phone={phone}")
         except Exception as exc:
+            if preparation:
+                raise
             db.rollback()
             print(f"[CONTACT UPSERT ERROR] tenant_id={tenant.id} phone={phone} error={type(exc).__name__}: {str(exc)[:300]}")
             contact = None
@@ -455,6 +469,8 @@ def process_incoming_message(payload: dict[str, Any]) -> None:
                 conversation_created=False,
             )
         except Exception:
+            if preparation:
+                raise
             logger.warning(
                 "[FLOW CONTINUING AFTER LEAD RECOVERY] tenant_id=%s phone=%s reason=lead_creation_failed",
                 tenant.id,
@@ -480,6 +496,7 @@ def process_incoming_message(payload: dict[str, Any]) -> None:
         )
 
         inbound = Message(
+            **({"id":preparation.bound["message"]} if preparation else {}),
             conversation_id=conversation.id,
             tenant_id=tenant.id,
             text=text,
@@ -494,7 +511,9 @@ def process_incoming_message(payload: dict[str, Any]) -> None:
         db.add(inbound)
         db.flush()
         if contact:
-            register_contact_event(db, tenant_id=tenant.id, contact_id=contact.id, event_type="message_received", title="Mensagem recebida", description=text, contact=contact)
+            timeline_event=register_contact_event(db, publish=preparation is None, tenant_id=tenant.id, contact_id=contact.id, event_type="message_received", title="Mensagem recebida", description=text, contact=contact)
+            if preparation:
+                preparation.contact_event=timeline_event
             lower_text = (text or "").lower()
             keyword_tags = [("suporte", "suporte"), ("preço", "interesse_preco"), ("comprar", "quente"), ("problema", "risco")]
             tags = list(contact.tags_json or [])
@@ -517,7 +536,17 @@ def process_incoming_message(payload: dict[str, Any]) -> None:
             contact_id=contact.id if contact else None,
         )
 
-        if persisted_message and persisted_conversation:
+        if preparation:
+            preparation.finish(db,persisted_message,persisted_conversation,"message_worker")
+            from app.services.text_checkpoint import run_prepared
+            if run_prepared(db,turn_receipt)!="checkpoint_committed":
+                db.commit()
+                return
+        elif persisted_message and persisted_conversation:
+            if mixed:
+                db.refresh(persisted_conversation, with_for_update=True)
+                if persisted_conversation.assigned_user_id and persisted_conversation.mode != "human":
+                    raise RuntimeError("mixed_owner_changed")
             selected_flow = resolve_runtime_flow_for_conversation(
                 db=db,
                 tenant_id=tenant.id,
@@ -533,8 +562,21 @@ def process_incoming_message(payload: dict[str, Any]) -> None:
                     selected_runtime,
                     selected_flow.published_version_id,
                 )
+            if mixed and persisted_conversation.mode != "human" and (
+                    not selected_flow or resolve_flow_runtime(selected_flow) != "v2"
+                    or str(selected_flow.id)!=mixed.bound["flow"]
+                    or str(selected_flow.published_version_id)!=mixed.bound["version"]):
+                raise RuntimeError("mixed_selector_changed")
             if selected_flow and resolve_flow_runtime(selected_flow) == "v2":
                 bind_conversation_to_flow(db, conversation=persisted_conversation, flow=selected_flow)
+                if mixed:
+                    # The normal dispatch authority uses another connection.
+                    db.commit()
+                    db.refresh(persisted_conversation)
+                    db.refresh(selected_flow)
+                    if (persisted_conversation.mode == "human" or persisted_conversation.assigned_user_id
+                            or str(selected_flow.published_version_id)!=mixed.bound["version"]):
+                        raise RuntimeError("mixed_authority_changed")
                 flow_v2_session_filters = {
                     "tenant_id": str(tenant.id),
                     "flow_version_id": str(selected_flow.published_version_id),
@@ -554,7 +596,8 @@ def process_incoming_message(payload: dict[str, Any]) -> None:
                     provider_id,
                     flow_v2_session_filters,
                 )
-                FlowRuntimeSelector().dispatch(
+                from app.services.text_checkpoint import execute_or_dispatch
+                result = execute_or_dispatch(persisted_message, FlowRuntimeSelector().dispatch,
                     db=db,
                     flow=selected_flow,
                     tenant_id=tenant.id,
@@ -563,6 +606,7 @@ def process_incoming_message(payload: dict[str, Any]) -> None:
                     conversation=persisted_conversation,
                     contact_id=contact.id if contact else None,
                     input_message_id=correlation_id,
+                    **({"turn_receipt":turn_receipt} if turn_receipt is not None else {}),
                     metadata={
                         "source": "message_worker",
                         "job_id": payload.get("job_id"),
@@ -578,6 +622,11 @@ def process_incoming_message(payload: dict[str, Any]) -> None:
                         "message_text": text,
                     },
                 )
+                if mixed:
+                    mixed.finish(db,persisted_message,persisted_conversation,result)
+                if isinstance(result, str) and result != "checkpoint_committed":
+                    db.commit()
+                    return
                 logger.info(
                     "[FLOW RUNTIME SELECTOR] skipped_v1=true runtime=v2 tenant_id=%s flow_id=%s conversation_id=%s correlation_id=%s",
                     tenant.id,
@@ -585,6 +634,8 @@ def process_incoming_message(payload: dict[str, Any]) -> None:
                     persisted_conversation.id,
                     correlation_id,
                 )
+            elif mixed:
+                mixed.finish(db,persisted_message,persisted_conversation,None)
             else:
                 active_session = None
                 if hasattr(db, "query"):
@@ -609,7 +660,11 @@ def process_incoming_message(payload: dict[str, Any]) -> None:
                     _log_choice_message_marker("[CHOICE RESUME SKIPPED]", active_session, selected_row_id=selected_row_id, selected_title=selected_title, reason="no_active_non_final_session")
                     _log_choice_message_marker("[CHOICE RESUME REASON]", active_session, selected_row_id=selected_row_id, selected_title=selected_title, reason=f"active_session={bool(active_session)} status={getattr(active_session, 'status', None)}")
                 try:
-                    handle_incoming_message(db=db, message=persisted_message, conversation=persisted_conversation)
+                    evidence = None
+                    if human_terminal and selected_flow is None and active_session is None:
+                        evidence = handle_incoming_message(db, persisted_message, persisted_conversation, return_human_log=True)
+                    else:
+                        handle_incoming_message(db=db, message=persisted_message, conversation=persisted_conversation)
                 except Exception:
                     logger.warning(
                         "event=incoming_worker_tracking_warning correlation_id=%s tenant_id=%s stage=incoming_worker_flow reason=tracking_failed",
@@ -617,6 +672,9 @@ def process_incoming_message(payload: dict[str, Any]) -> None:
                         tenant.id,
                         exc_info=True,
                     )
+                else:
+                    if evidence is not None:
+                        human_terminal(db, phone_number_id, correlation_id, persisted_message, evidence)
         logger.info("event=incoming_worker_flow_executed correlation_id=%s", correlation_id)
 
         db.commit()

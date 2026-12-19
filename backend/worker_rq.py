@@ -108,5 +108,5 @@ if __name__ == "__main__":
 
         signal.signal(signal.SIGTERM, _request_drain)
         signal.signal(signal.SIGINT, _request_drain)
-        worker.work()
+        worker.work(with_scheduler=os.getenv("RQ_WITH_SCHEDULER") == "1")
         logger.info("event=worker_drain_finished")

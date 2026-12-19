@@ -5,6 +5,11 @@ from typing import List
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
+from redis.exceptions import RedisError
+from fastapi import Request
+from sqlalchemy.exc import DBAPIError
+from app.services import dispatch_authority, inbox_intent
+from app.services.outbound_attempt import ReconciliationRequired
 from fastapi.responses import StreamingResponse
 from sqlalchemy import desc, select, func
 from sqlalchemy.orm import Session, load_only, selectinload
@@ -20,6 +25,7 @@ from app.schemas.chat import (
     ConversationLogOut,
     MessageOut,
     SendMessageRequest,
+    InboxIntentRequest,
     TenantLoginRequest,
     TenantLoginResponse,
     TenantUsageOut,
@@ -27,6 +33,7 @@ from app.schemas.chat import (
 )
 from app.services.contact_sync_service import ensure_conversation_contact_link, upsert_contact_for_phone
 from app.services.contact_event_service import register_contact_event
+from app.services.realtime_service import publish_contact_event
 from app.services.contact_tag_service import add_tag_to_contact
 from app.services.conversation_mode_service import ConversationModeError, set_conversation_mode
 from app.services.flow_engine_service import get_active_visual_flow
@@ -467,9 +474,14 @@ def list_contacts(
 @router.post("/send-message", response_model=MessageOut)
 async def send_message(
     payload: SendMessageRequest,
+    request: Request,
     tenant: Tenant = Depends(get_current_tenant),
     db: Session = Depends(get_db),
 ):
+    return await _send_message(payload, request, tenant, db)
+
+
+async def _send_message(payload, request, tenant, db, *, intent=None, selected=None, actor=None):
     try:
         print("[SEND_MESSAGE STEP 1]")
         phone = normalize_phone(payload.phone)
@@ -507,12 +519,10 @@ async def send_message(
             )
         print("[SEND_MESSAGE STEP 5]")
 
-        conversation, _ = get_or_create_conversation(
-            db=db,
-            tenant_id=tenant_id,
-            phone=phone,
-            contact_id=contact.id if contact else None,
-        )
+        conversation = selected
+        if conversation is None:
+            conversation, _ = get_or_create_conversation(db=db, tenant_id=tenant_id, phone=phone,
+                                                         contact_id=contact.id if contact else None)
         ensure_conversation_contact_link(conversation, contact)
         print("[SEND_MESSAGE STEP 6]")
 
@@ -526,10 +536,16 @@ async def send_message(
         print("[SEND_MESSAGE STEP 7]")
 
         print(f"[MODE CHECK] current mode={conversation.mode}")
-        try:
-            enqueue_send_message({"tenant_id": tenant.id, "phone": phone, "text": message_text})
-        except Exception:
-            pass
+        protected = dispatch_authority.enabled()
+        if protected:
+            actor = actor or get_current_user(request, request.headers.get("authorization", ""), db, tenant)
+            if actor.tenant_id != tenant.id:
+                raise HTTPException(403, "Operador de outra empresa")
+        else:
+            try:
+                enqueue_send_message({"tenant_id": tenant.id, "phone": phone, "text": message_text})
+            except Exception:
+                pass
         print("[SEND_MESSAGE STEP 8]")
 
         print("SALVANDO_MSG:", phone, message_text)
@@ -542,6 +558,8 @@ async def send_message(
             sender_type="human_agent",
         )
         print("[SEND_MESSAGE STEP 9]")
+        if intent is not None:
+            message.id = intent
         db.add(message)
         print("CONVERSA_ID:", conversation.id)
         print("MSG_SALVA:", message.text)
@@ -556,10 +574,30 @@ async def send_message(
         consume_usage(tenant, 1)
         if contact:
             contact.last_message_at = datetime.utcnow()
-            register_contact_event(db, tenant_id=tenant.id, contact_id=contact.id, event_type="message_sent", title="Mensagem enviada", description=message_text, contact=contact)
+            contact_event = register_contact_event(db, tenant_id=tenant.id, contact_id=contact.id,
+                event_type="message_registered" if intent else "message_sent",
+                title="Mensagem registrada" if intent else "Mensagem enviada",
+                description=message_text, contact=contact, publish=intent is None)
         conversation.updated_at = datetime.utcnow()
+        if protected:
+            db.flush()
+            job = dict(tenant_id=str(tenant.id), conversation_id=str(conversation.id),
+                       contact_id=str(contact.id), phone=phone, text=message_text)
+            try:
+                dispatch_authority.bind(db, message.id, job, actor=actor.id, message=message.id)
+            except ReconciliationRequired as exc:
+                db.rollback()
+                raise HTTPException(409, str(exc)) from exc
         print("[SEND_MESSAGE STEP 10]")
         db.commit()
+        if intent is not None and contact:
+            publish_contact_event(tenant_id=tenant.id, contact_id=contact.id, event=contact_event)
+        if protected and intent is None:
+            try:
+                enqueue_send_message(job, inbox_operation=message.id)
+            except Exception as exc:
+                raise HTTPException(503, detail={"reason":"inbox_enqueue_unconfirmed",
+                                                 "message_id":str(message.id)}) from exc
         print("[SEND_MESSAGE STEP 11]")
         db.refresh(message)
         print("[SEND_MESSAGE STEP 12]")
@@ -577,7 +615,7 @@ async def send_message(
                 "refresh": ["analytics", "conversations"],
                 "activity": {
                     "id": str(message.id),
-                    "type": "MESSAGE_SENT",
+                    "type": "MESSAGE_REGISTERED" if intent else "MESSAGE_SENT",
                     "title": display_name,
                     "description": message_text,
                     "entity_type": "conversation",
@@ -595,9 +633,57 @@ async def send_message(
         raise
 
 
+@router.put("/conversations/{conversation_id}/outbound/{intent_id}")
+async def put_inbox_intent(
+    conversation_id: UUID, intent_id: UUID, payload: InboxIntentRequest, request: Request,
+    tenant: Tenant = Depends(get_current_tenant), actor: TenantUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not dispatch_authority.enabled() or not dispatch_authority.receipts_enabled():
+        raise HTTPException(503, "inbox_intent_unavailable")
+    if intent_id.version != 4:
+        raise HTTPException(422, "inbox_intent_uuid4_required")
+    ids = tenant.id, conversation_id, actor.id, intent_id
+    if tenant.id != actor.tenant_id:
+        raise HTTPException(403, "inbox_actor_mismatch")
+    body = sanitize_text(payload.message) if payload.message is not None else None
+    if body == "":
+        raise HTTPException(422, "empty_message")
+    inbox_intent.lock_intent(db, intent_id)
+    conversation = db.scalar(select(Conversation).where(Conversation.tenant_id == tenant.id,
+                                                         Conversation.id == conversation_id))
+    if not conversation:
+        raise HTTPException(404, "conversation_not_found")
+    if not inbox_intent.registered(db, intent_id):
+        if body is None:
+            raise HTTPException(404, "inbox_intent_not_registered")
+        try:
+            await _send_message(SendMessageRequest(phone=conversation.phone_number, contact_id=conversation.contact_id,
+                                                   message=body), request, tenant, db,
+                                intent=intent_id, selected=conversation, actor=actor)
+        except RedisError as exc:
+            raise HTTPException(503, detail={"reason":"inbox_registration_or_queue_unconfirmed",
+                                             "message_id":str(intent_id)}) from exc
+    else:
+        inbox_intent.origin(db, *ids, body)
+    state = inbox_intent.resume(db, *ids, body)
+    db.commit()
+    return {"id":intent_id, "state":state}
+
+
 @router.post("/send", response_model=MessageOut)
-async def send_message_legacy(payload: SendMessageRequest, tenant: Tenant = Depends(get_current_tenant), db: Session = Depends(get_db)):
-    return await send_message(payload, tenant, db)
+async def send_message_legacy(payload: SendMessageRequest, request: Request, tenant: Tenant = Depends(get_current_tenant), db: Session = Depends(get_db)):
+    return await send_message(payload, request, tenant, db)
+
+
+def _commit_owner(db):
+    try:
+        db.commit()
+    except DBAPIError as exc:
+        db.rollback()
+        if getattr(exc.orig, "pgcode", None) == "WZ001":
+            raise HTTPException(409, "Envio em andamento. Tente assumir novamente.") from exc
+        raise
 
 
 @router.post("/take-over/{phone}", response_model=ToggleAssignmentResponse)
@@ -635,7 +721,7 @@ async def take_over(
     conversation.mode = "human"
     conversation.updated_at = datetime.utcnow()
 
-    db.commit()
+    _commit_owner(db)
     db.refresh(conversation)
     await _publish_assignment_event(tenant.id, conversation)
 
@@ -694,7 +780,7 @@ async def assign_conversation(
         conversation.mode = "human"
 
     conversation.updated_at = datetime.utcnow()
-    db.commit()
+    _commit_owner(db)
     db.refresh(conversation)
     await _publish_assignment_event(tenant.id, conversation)
 

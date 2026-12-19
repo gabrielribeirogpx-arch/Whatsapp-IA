@@ -88,6 +88,22 @@ class DelayWorker:
 
         try:
             while not self._stop_event.is_set():
+                if os.getenv("WAZZA_INBOX_WAIT_RECOVERY")=="1":
+                    from app.services import inbox_wait
+                    if inbox_wait.enabled():
+                        try:
+                            await asyncio.to_thread(inbox_wait.publish_due)
+                        except Exception:
+                            logger.exception("Inbox wait publication deferred")
+                if os.getenv("WAZZA_V2_TEXT_OUTBOX")=="1":
+                    from app.services.text_outbox import publish_due
+                    try:
+                        await asyncio.to_thread(publish_due)
+                        if os.getenv("WAZZA_V2_TEXT_CHECKPOINT")=="1":
+                            from app.services.text_checkpoint import recover_due
+                            await asyncio.to_thread(recover_due)
+                    except Exception:
+                        logger.exception("V2 outbox publication deferred")
                 await self._process_due_jobs_once()
                 if time() >= self._next_trial_expiration_at:
                     await asyncio.to_thread(self._expire_trials_once)
