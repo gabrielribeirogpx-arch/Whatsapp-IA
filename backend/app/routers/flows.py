@@ -358,6 +358,7 @@ def _is_terminal_message_node(data: dict[str, Any]) -> bool:
     return bool(
         data.get("is_terminal")
         or data.get("isTerminal")
+        or data.get("isFinal")
         or data.get("endFlow")
         or data.get("isEnd")
     )
@@ -1694,7 +1695,10 @@ def _available_flow_handles_by_node(nodes: list[dict[str, Any]]) -> dict[str, di
 
 def _flow_handle_exists(available_handles: list[str], handle: str | None) -> bool:
     normalized = _normalize_flow_handle(handle)
-    return normalized in {_normalize_flow_handle(item) for item in available_handles}
+    allowed = {_normalize_flow_handle(item) for item in available_handles}
+    # Older editor exports omitted the sole default handle. Do not infer
+    # handles for named branches or for a node with more than one port.
+    return normalized in allowed or (not normalized and allowed == {"default"})
 
 
 def validate_flow_payload_or_400(

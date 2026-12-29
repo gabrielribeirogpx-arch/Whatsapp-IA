@@ -226,6 +226,14 @@ class FlowV2SnapshotRepository:
         start_node_id = snapshot.get("start_node_id")
         if not start_node_id:
             raise FlowV2SnapshotError("Runtime V2 snapshot must declare start_node_id")
+        node_ids = [
+            str(node["id"]) for node in nodes
+            if isinstance(node, dict) and node.get("id") is not None and str(node["id"]).strip()
+        ]
+        if len(node_ids) != len(nodes) or len(set(node_ids)) != len(nodes):
+            raise FlowV2SnapshotError("Runtime V2 snapshot requires unique, non-empty node IDs")
+        if str(start_node_id) not in node_ids:
+            raise FlowV2SnapshotError("Runtime V2 start node is absent from immutable snapshot")
 
         logger.info(
             "[V2 SNAPSHOT] loaded flow_version_id=%s tenant_id=%s start_node_id=%s nodes_count=%s edges_count=%s transitions_count=%s hash=%s",
