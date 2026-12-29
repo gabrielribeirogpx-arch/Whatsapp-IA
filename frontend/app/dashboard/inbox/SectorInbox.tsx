@@ -1,13 +1,16 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { SectorCalendar, type Hours } from "./SectorCalendar";
 import { SectorReply } from "./SectorReply";
 import { apiFetch, getMessagesByConversation, listWorkspaceUsers } from "@/lib/api";
 import type { Message, WorkspaceUser } from "@/lib/types";
 
 type Item = { id: string; name: string };
-type Ticket = Item & { sector: string; protocol: string; revision: number; owner: string | null };
-type Board = { teams: Record<string, string[]>; agent: string; manage: boolean; sectors: Item[]; triage: Item[]; tickets: Ticket[] };
+type Ticket = Item & {
+  position: number | null; outside?: boolean; estimate?: string | null; preview?: string;
+  sector: string; protocol: string; revision: number; owner: string | null };
+type Board = { calendars: Record<string, Hours>; teams: Record<string, string[]>; agent: string; manage: boolean; sectors: Item[]; triage: Item[]; tickets: Ticket[] };
 const labels = { open: "Entrada", claim: "Atendimento assumido", transfer: "Transferência", close: "Encerramento" };
 type Movement = { revision: number; sector: string; kind: keyof typeof labels; reason?: string; at: string };
 const field = "min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm";
@@ -27,6 +30,7 @@ export default function SectorInbox() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [filter, setFilter] = useState("");
+  const [notice, setNotice] = useState("");
   const [editing, setEditing] = useState("");
   const generation = useRef(0);
 
@@ -37,6 +41,7 @@ export default function SectorInbox() {
     const id = ++generation.current;
     if (!background) {
       setBusy(true);
+      setNotice("");
       setView(undefined);
     }
     setError("");
@@ -109,6 +114,7 @@ export default function SectorInbox() {
         <h1 className="text-xl font-semibold">Filas de atendimento</h1>
         <button className={field} disabled={busy} onClick={() => refresh()}>Atualizar</button>
       </header>
+      {notice && <p role="status">{notice}</p>}
       {error && <p role="alert" className="text-red-800">{error}</p>}
       {busy && <p role="status">Atualizando…</p>}
       {board && <fieldset disabled={busy} className="min-w-0 space-y-4">
@@ -131,7 +137,7 @@ export default function SectorInbox() {
             </label>
             <button className={button}>Criar setor</button>
           </form>
-          <label className="grid gap-1 text-sm">Gerenciar vínculos
+          <label className="grid gap-1 text-sm">Gerenciar vínculos e expediente
             <select className={field} value={editing} onChange={e => setEditing(e.target.value)}>
               <option value="">Selecione o setor</option>
               {board.sectors.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
@@ -158,6 +164,16 @@ export default function SectorInbox() {
             </select>
             <button className={button}>Salvar vínculos</button>
           </form>}
+          {editing && <SectorCalendar key={editing + "/" + (board.calendars[editing]?.revision ?? 0)}
+            value={board.calendars[editing]} save={hours => {
+              void refresh(async () => {
+                const result = await apiFetch("/api/inbox/sectors/" + editing + "/calendar", {
+                  method: "PUT", body: JSON.stringify(hours),
+                });
+                if (!result.ok) throw new Error(String(result.status));
+                setNotice("Expediente salvo. Prévia sem envio automático.");
+              });
+            }} />}
           {board.triage.map(c => <form key={c.id} className="flex flex-wrap items-center gap-2 border-t py-3"
             onSubmit={e => { e.preventDefault(); move(c, "open", new FormData(e.currentTarget)); }}>
             <strong className="mr-auto">{c.name}</strong>{destinations()}
@@ -177,12 +193,20 @@ export default function SectorInbox() {
               className="block w-full rounded-xl border bg-white p-4 text-left aria-pressed:border-teal-700">
               <strong>{t.name}</strong> · {name(t.sector)}
               <p className="text-sm text-teal-800">{!t.owner ? "Aguardando" : t.owner === board.agent ? "Com você" : "Em atendimento"}</p>
+              {t.position && <p className="text-sm">Posição {t.position}
+                {t.estimate && " · Início estimado em " + new Date(t.estimate).toLocaleString("pt-BR", {
+                  timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short",
+                }) + " (Brasília)"}</p>}
               <p className="break-all font-mono text-xs text-slate-600">{t.protocol}</p>
             </button>)}
           </div>
           {ticket && view && <article key={ticket.protocol + "/" + ticket.revision} className="min-w-0 space-y-4 rounded-xl border bg-white p-4">
             <h2 className="font-semibold">{ticket.name}</h2>
             <p className="break-all text-sm">Protocolo {ticket.protocol}</p>
+            {ticket.outside && <aside className="rounded-lg bg-amber-50 p-3 text-sm">
+              <strong>Fora do expediente</strong>
+              {ticket.preview && <p>Prévia sem envio · {ticket.preview}</p>}
+            </aside>}
             {view.messages.map(m => <p key={m.id} className="whitespace-pre-wrap break-words">{m.content || m.caption || "Anexo"}</p>)}
             <h3 className="border-t pt-3 font-medium">Histórico do atendimento</h3>
             <ol className="space-y-2 text-sm">{view.history.map(h => <li key={h.revision}>

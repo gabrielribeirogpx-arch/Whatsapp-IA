@@ -10,6 +10,8 @@ Execute `bash scripts/test-baseline.sh backend -k 'sector_inbox or inbox_read_co
 Esses contratos HTTP com SQLite verificam permissões, visibilidade, versões e replays.
 Para testar concorrência, use PostgreSQL descartável. A migração
 `20261230_inbox_sectors` acrescenta quatro tabelas sobre `20261212_dispatch_epoch`.
+A revisão seguinte, `20261231_sector_calendar`, acrescenta uma coluna opcional de
+calendário e recusa removê-la se houver algum expediente configurado.
 Aplique o upgrade em uma base de teste já compatível antes de iniciar os processos.
 Não há classificação automática de conversas existentes.
 
@@ -80,5 +82,29 @@ um vínculo com entrega ainda aguardando na fila e confirme zero POST dessa inte
 
 O piloto ainda exige revisão de outras superfícies de acesso (CRM, notificações e
 clientes móveis), desligamento global de usuários com tickets pendentes, mídia,
-múltiplas linhas e operação fora do expediente. A atualização de tela depende de
+múltiplas linhas e respostas automáticas fora do expediente. A atualização de tela depende de
 conectividade e não apaga conteúdo já lido. Não ativar em ambiente compartilhado.
+
+## Expediente consultivo e prévia
+
+Na triagem, selecione o setor em **Gerenciar vínculos e expediente**. Configure
+os dias, uma faixa diária no horário de Brasília, os feriados locais com ano,
+os minutos por atendimento e o texto de ausência. Não há feriados predefinidos.
+O setor permanece sem expediente configurado até a primeira gravação.
+`PUT /api/inbox/sectors/{id}/calendar` exige administrador, empresa e revisão
+atuais. A primeira revisão enviada é zero. Recarregue antes de editar se receber
+conflito. O cadastro rejeita períodos que cruzam a meia-noite.
+
+A posição considera apenas quem aguarda no setor, por instante de entrada e
+protocolo. A estimativa de início considera uma vaga por vez, empregando os
+minutos configurados para cada atendimento em curso e cada pessoa à frente.
+A conta pula os períodos fechados e não mostra previsão além do horizonte de
+366 dias. A estimativa não constitui prazo garantido nem bloqueia ação humana.
+
+Para conferir, marque hoje como feriado. Recarregue e abra dois atendimentos de
+teste. Confira a ordem, a estimativa e a prévia do texto com o protocolo. Esse
+cálculo não publica trabalho, não cria mensagem, não agenda retomada e não
+autoriza um template. A retomada em 24 horas fica pendente de uma fonte
+verificável de consentimento, do instante de entrada do cliente na linha e do
+template aprovado para a conta. O horário de uma gravação local e a disponibilidade
+de um cadastro de contato não bastam.
