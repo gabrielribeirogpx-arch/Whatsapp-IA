@@ -5,6 +5,7 @@ import { SectorCalendar, type Hours } from "./SectorCalendar";
 import { ContactPolicy, type Policy } from "./ContactPolicy";
 import { Curation, Guidance } from "./Guidance";
 import { SurveyReport } from "./SurveyReport";
+import { SectorMenu, type Menu } from "./SectorMenu";
 import { SectorNotice } from "./SectorNotice";
 import { SectorReply } from "./SectorReply";
 import { apiFetch, getMessagesByConversation, listWorkspaceUsers } from "@/lib/api";
@@ -14,8 +15,8 @@ type Item = { id: string; name: string };
 type Ticket = Item & {
   position: number | null; outside?: boolean; estimate?: string | null; preview?: string;
   sector: string; protocol: string; revision: number; owner: string | null };
-type Board = { notices_enabled: boolean; calendars: Record<string, Hours>; teams: Record<string, string[]>; agent: string; manage: boolean; sectors: Item[]; triage: Item[]; tickets: Ticket[] };
-const labels = { open: "Entrada", claim: "Atendimento assumido", transfer: "Transferência", close: "Encerramento" };
+type Board = { menu_enabled: boolean; menu: Menu | null; notices_enabled: boolean; calendars: Record<string, Hours>; teams: Record<string, string[]>; agent: string; manage: boolean; sectors: Item[]; triage: Item[]; tickets: Ticket[] };
+const labels = { menu: "Escolha pelo menu", open: "Entrada", claim: "Atendimento assumido", transfer: "Transferência", close: "Encerramento" };
 type Movement = { revision: number; sector: string; kind: keyof typeof labels; reason?: string; at: string };
 const field = "min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm";
 const button = "rounded-lg bg-teal-800 px-4 py-2 text-sm font-medium text-white disabled:opacity-50";
@@ -141,6 +142,8 @@ export default function SectorInbox() {
       {busy && <p role="status">Atualizando…</p>}
       {board && <fieldset disabled={busy} className="min-w-0 space-y-4">
         {board.manage && <Curation />}
+        {board.manage && board.menu && <SectorMenu key={board.menu.revision} menu={board.menu}
+          sectors={board.sectors} onRefresh={() => refresh()} />}
         {board.manage && <details className="rounded-xl border bg-white p-4">
           <summary className="cursor-pointer font-medium">Triagem ({board.triage.length}) e criação de setores</summary>
           <form className="my-4 flex flex-wrap items-end gap-3" onSubmit={e => {
@@ -228,6 +231,8 @@ export default function SectorInbox() {
             <h2 className="font-semibold">{ticket.name}</h2>
             <p className="break-all text-sm">Protocolo {ticket.protocol}</p>
             <ContactPolicy policy={view.policy} />
+            {board.notices_enabled && board.menu_enabled && !ticket.owner && view.policy.allowed &&
+              <SectorNotice key={ticket.protocol + "/menu"} kind="menu" ticket={ticket} />}
             {board.notices_enabled && !ticket.owner && ticket.preview && view.policy.allowed &&
               <SectorNotice key={ticket.protocol + "/away"} kind="away" ticket={ticket} />}
             {board.notices_enabled && ticket.owner === board.agent && view.policy.template &&

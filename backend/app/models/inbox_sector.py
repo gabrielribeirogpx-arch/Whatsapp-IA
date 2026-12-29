@@ -2,7 +2,7 @@
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
-from sqlalchemy import JSON, DateTime, ForeignKey, ForeignKeyConstraint, Index, String, UniqueConstraint
+from sqlalchemy import BigInteger, JSON, DateTime, ForeignKey, ForeignKeyConstraint, Index, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -69,4 +69,23 @@ class Movement(Base):
     sector_id: Mapped[UUID]
     kind: Mapped[str] = mapped_column(String(12))
     reason: Mapped[str | None] = mapped_column(String(400))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class MenuEvent(Base):
+    """Receipt evidence remains readable after the menu is disabled."""
+    __tablename__ = "inbox_menu_events"
+    __table_args__ = (
+        ForeignKeyConstraint(["tenant_id", "protocol"], ["inbox_tickets.tenant_id", "inbox_tickets.protocol"]),
+        ForeignKeyConstraint(["tenant_id", "sector_id"], ["inbox_sectors.tenant_id", "inbox_sectors.id"]),
+        UniqueConstraint("protocol", "revision"),
+    )
+    receipt: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    tenant_id: Mapped[UUID]
+    menu: Mapped[int]
+    message_id: Mapped[UUID] = mapped_column(ForeignKey("messages.id"), unique=True)
+    protocol: Mapped[UUID | None]
+    revision: Mapped[int | None]
+    sector_id: Mapped[UUID | None]
+    reason: Mapped[str]
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)

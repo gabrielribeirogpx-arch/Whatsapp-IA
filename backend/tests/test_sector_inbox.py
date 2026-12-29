@@ -1,6 +1,6 @@
 """HTTP contracts. PostgreSQL row locking is exercised separately."""
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import FastAPI
@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.models import Conversation, Message, TenantUser
-from app.models.inbox_sector import Membership, Movement, Sector, Ticket
+from app.models.inbox_sector import Membership, MenuEvent, Movement, Sector, Ticket
 from app.routers import chat
 
 BOARD = "/api/inbox/sectors"
@@ -22,7 +22,7 @@ def pilot(monkeypatch):
         monkeypatch.setenv(flag, "1")
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     monkeypatch.setattr(engine.dialect.type_compiler, "visit_JSONB", lambda *a, **kw: "JSON", raising=False)
-    for model in (TenantUser, Conversation, Message, Sector, Membership, Ticket, Movement):
+    for model in (TenantUser, Conversation, Message, Sector, Membership, Ticket, Movement, MenuEvent):
         model.__table__.create(engine)
     tenant, other, cid = uuid4(), uuid4(), uuid4()
     with Session(engine, expire_on_commit=False) as db:
@@ -277,3 +277,22 @@ def test_sector_survey_preview_requires_closure_scope_and_direct_capture(pilot, 
     with Session(p.engine) as db:
         assert db.get(Conversation, p.cid).mode == "human"
         assert db.query(Message).filter(Message.from_me.is_(True)).count() == 0
+
+
+def test_contact_movement_readable_without_active_menu_only_by_queue_member(pilot):
+    p = pilot
+    with Session(p.engine) as db:
+        ticket = Ticket(protocol=uuid4(), tenant_id=p.users[0].tenant_id, conversation_id=p.cid,
+                        sector_id=UUID(p.a), revision=1)
+        db.add(ticket)
+        db.flush()
+        db.add(MenuEvent(receipt=1, menu=1, tenant_id=ticket.tenant_id, sector_id=ticket.sector_id,
+                         protocol=ticket.protocol, revision=1, message_id=db.query(Message).filter_by(
+                             conversation_id=p.cid).one().id, reason="Escolha do contato"))
+        url = f"/api/inbox/tickets/{ticket.protocol}/history"
+        db.commit()
+    assert not p.call(1)["menu_enabled"]
+    result = p.call(1, url)
+    assert len(result) == 1 and result[0]["kind"] == "menu" and result[0]["actor"] is None
+    for i in (3, 4):
+        p.call(i, url, code=404)
