@@ -43,6 +43,7 @@ export default function AccountPageClient() {
 
   return (
     <AccountLayout activeTab={activeTab} onTabChange={handleTabChange}>
+      {activeTab === "security" && <a className="block rounded-xl border bg-white p-4 text-teal-800 underline" href="/mfa">Gerenciar autenticação em duas etapas</a>}
       <SettingsContent activeTab={activeTab} />
     </AccountLayout>
   );

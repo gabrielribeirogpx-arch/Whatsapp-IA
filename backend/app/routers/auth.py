@@ -259,7 +259,9 @@ def reset_password(payload: ResetPasswordRequest, request: Request, db: Session 
         print("[PASSWORD RESET INVALID TOKEN]")
         raise HTTPException(status_code=400, detail="Token inválido ou expirado")
 
+    from app.security.workspace_mfa import revoke
     user.password_hash = _hash_password(payload.new_password)
+    revoke(db, user)
     user.password_changed_at = datetime.utcnow()
     token_row.used_at = datetime.now(timezone.utc)
     write_audit_log(db, action="PASSWORD_RESET_COMPLETED", tenant_id=user.tenant_id, user_id=user.id, entity_type="tenant_user", entity_id=user.id, request=request)
@@ -380,13 +382,25 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
     if not tenant:
         raise HTTPException(status_code=401, detail="Credenciais inválidas")
 
+    from app.security import workspace_mfa as factors
+    current_hash = user.password_hash
+    user = db.scalar(select(TenantUser).where(TenantUser.id == user.id, TenantUser.status == "active",
+                                              TenantUser.tenant_id == tenant.id, TenantUser.email == email)
+                     .execution_options(populate_existing=True).with_for_update())
+    if not user or user.password_hash != current_hash:
+        raise HTTPException(401, "Credenciais inválidas")
+    if user.mfa_enrolled:
+        factors.authenticate(db, user, payload.factor, factors.lock_factor(db, user), login=True)
     if _password_needs_rehash(user.password_hash):
         user.password_hash = _hash_password(payload.password)
     user.last_login_at = datetime.utcnow()
     db.add(user)
     token = _create_token(str(tenant.id), user.email, session_id=str(user.id))
-    create_user_session(db, tenant_id=tenant.id, user_id=user.id, token=token, request=request)
+    session = create_user_session(db, tenant_id=tenant.id, user_id=user.id, token=token, request=request)
+    if user.mfa_enrolled:
+        session.mfa_verified_at = datetime.utcnow()
     write_audit_log(db, action="LOGIN_SUCCESS", tenant_id=tenant.id, user_id=user.id, entity_type="tenant_user", entity_id=user.id, request=request)
     db.commit()
 
-    return TenantAuthResponse(tenant_id=tenant.id, slug=tenant.slug, token=token)
+    return TenantAuthResponse(tenant_id=tenant.id, slug=tenant.slug, token=token,
+                              needs_enrollment=tenant.mfa_required and not user.mfa_enrolled)
