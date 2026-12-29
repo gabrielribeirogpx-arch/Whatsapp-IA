@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { SectorReply } from "./SectorReply";
 import { apiFetch, getMessagesByConversation, listWorkspaceUsers } from "@/lib/api";
 import type { Message, WorkspaceUser } from "@/lib/types";
 
 type Item = { id: string; name: string };
 type Ticket = Item & { sector: string; protocol: string; revision: number; owner: string | null };
-type Board = { agent: string; manage: boolean; sectors: Item[]; triage: Item[]; tickets: Ticket[] };
+type Board = { teams: Record<string, string[]>; agent: string; manage: boolean; sectors: Item[]; triage: Item[]; tickets: Ticket[] };
 const labels = { open: "Entrada", claim: "Atendimento assumido", transfer: "Transferência", close: "Encerramento" };
 type Movement = { revision: number; sector: string; kind: keyof typeof labels; reason?: string; at: string };
 const field = "min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm";
@@ -26,18 +27,24 @@ export default function SectorInbox() {
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [filter, setFilter] = useState("");
+  const [editing, setEditing] = useState("");
   const generation = useRef(0);
 
-  async function refresh(mutation?: () => Promise<unknown>, selected?: Ticket) {
+  const panel = useRef<HTMLElement>(null);
+  const polling = useRef(false);
+
+  async function refresh(mutation?: () => Promise<unknown>, selected?: Ticket, background = false) {
     const id = ++generation.current;
-    setBusy(true);
-    setView(undefined);
+    if (!background) {
+      setBusy(true);
+      setView(undefined);
+    }
     setError("");
     try {
       if (mutation) await mutation();
       const next = await request<Board>("sectors");
       const ticket = next.tickets.find(t => t.protocol === selected?.protocol);
-      const users = next.manage ? await listWorkspaceUsers() : [];
+      const users = next.manage ? (background ? team : await listWorkspaceUsers()) : [];
       const details = ticket && {
         ticket,
         messages: await getMessagesByConversation(ticket.id),
@@ -49,6 +56,7 @@ export default function SectorInbox() {
       setView(details);
     } catch (e) {
       if (id !== generation.current) return;
+      setView(undefined);
       setBoard(undefined);
       setTeam([]);
       setError(e instanceof Error && e.message === "409"
@@ -62,6 +70,23 @@ export default function SectorInbox() {
     void refresh();
     return () => { generation.current++; };
   }, []);
+
+  useEffect(() => {
+    if (!board || busy) return;
+    const poll = () => {
+      if (polling.current || document.hidden || !panel.current?.getClientRects().length) return;
+      polling.current = true;
+      void refresh(undefined, view?.ticket, true).finally(() => { polling.current = false; });
+    };
+    const timer = window.setInterval(poll, 5000);
+    window.addEventListener("focus", poll);
+    document.addEventListener("visibilitychange", poll);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", poll);
+      document.removeEventListener("visibilitychange", poll);
+    };
+  }, [board, busy, view]);
 
   function move(item: Item, kind: Movement["kind"], fields?: FormData) {
     const ticket = "protocol" in item ? item as Ticket : undefined;
@@ -79,7 +104,7 @@ export default function SectorInbox() {
   const tickets = board?.tickets.filter(t => !filter || t.sector === filter) ?? [];
   const ticket = view?.ticket;
   return (
-    <section className="h-full overflow-y-auto bg-slate-50 p-4 text-slate-900 md:p-8" aria-busy={busy}>
+    <section ref={panel} className="h-full overflow-y-auto bg-slate-50 p-4 text-slate-900 md:p-8" aria-busy={busy}>
       <header className="mb-5 flex items-center justify-between gap-3">
         <h1 className="text-xl font-semibold">Filas de atendimento</h1>
         <button className={field} disabled={busy} onClick={() => refresh()}>Atualizar</button>
@@ -106,6 +131,33 @@ export default function SectorInbox() {
             </label>
             <button className={button}>Criar setor</button>
           </form>
+          <label className="grid gap-1 text-sm">Gerenciar vínculos
+            <select className={field} value={editing} onChange={e => setEditing(e.target.value)}>
+              <option value="">Selecione o setor</option>
+              {board.sectors.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          </label>
+          {board.teams[editing] && <form key={editing + board.teams[editing].slice().sort().join()}
+            className="my-3 grid gap-2" onSubmit={e => {
+              e.preventDefault();
+              const agents = new FormData(e.currentTarget).getAll("members");
+              const expected = board.teams[editing];
+              if (expected.some(id => !agents.includes(id)) &&
+                !window.confirm("Os atendimentos dos agentes removidos voltarão à fila humana. Confirmar?")) return;
+              void refresh(async () => {
+                const result = await apiFetch("/api/inbox/sectors/" + editing + "/members", {
+                  method: "PUT", body: JSON.stringify({ expected, agents }),
+                });
+                if (!result.ok) throw new Error(String(result.status));
+                setEditing("");
+              });
+            }}>
+            <select className={field} multiple required name="members" aria-label="Agentes vinculados"
+              defaultValue={board.teams[editing]}>
+              {team.map(u => <option key={u.id} value={u.id}>{u.name || u.full_name}</option>)}
+            </select>
+            <button className={button}>Salvar vínculos</button>
+          </form>}
           {board.triage.map(c => <form key={c.id} className="flex flex-wrap items-center gap-2 border-t py-3"
             onSubmit={e => { e.preventDefault(); move(c, "open", new FormData(e.currentTarget)); }}>
             <strong className="mr-auto">{c.name}</strong>{destinations()}
@@ -128,7 +180,7 @@ export default function SectorInbox() {
               <p className="break-all font-mono text-xs text-slate-600">{t.protocol}</p>
             </button>)}
           </div>
-          {ticket && view && <article className="min-w-0 space-y-4 rounded-xl border bg-white p-4">
+          {ticket && view && <article key={ticket.protocol + "/" + ticket.revision} className="min-w-0 space-y-4 rounded-xl border bg-white p-4">
             <h2 className="font-semibold">{ticket.name}</h2>
             <p className="break-all text-sm">Protocolo {ticket.protocol}</p>
             {view.messages.map(m => <p key={m.id} className="whitespace-pre-wrap break-words">{m.content || m.caption || "Anexo"}</p>)}
@@ -139,6 +191,7 @@ export default function SectorInbox() {
             </li>)}</ol>
             {!ticket.owner && <button className={button} onClick={() => move(ticket, "claim")}>Assumir atendimento</button>}
             {ticket.owner === board.agent && <>
+              <SectorReply ticket={ticket} agent={board.agent} />
               <form className="grid gap-2" onSubmit={e => {
                 e.preventDefault(); move(ticket, "transfer", new FormData(e.currentTarget));
               }}>

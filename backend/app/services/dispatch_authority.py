@@ -86,6 +86,19 @@ def permit(context, payload):
                     or row.sender_type != "human_agent" or payload.get("type") != "text"
                     or row.body != payload.get("text", {}).get("body")):
                 raise ReconciliationRequired("inbox_origin_unverified")
+            if os.getenv("WAZZA_SECTOR_INBOX") == "1":
+                # Hold the membership and active role through transport, under
+                # the existing dispatch lock that serializes owner changes.
+                allowed = db.scalar(text("""
+                    SELECT 1 FROM inbox_tickets t
+                    JOIN inbox_memberships m ON m.tenant_id=t.tenant_id AND m.sector_id=t.sector_id
+                    JOIN tenant_users u ON u.id=m.user_id AND u.tenant_id=m.tenant_id
+                    WHERE t.tenant_id=:tenant AND t.conversation_id=:conv AND t.closed_at IS NULL
+                      AND m.user_id=:actor AND u.status='active' AND u.role IN ('owner','admin','member')
+                    FOR SHARE OF m,u
+                """), {**params, "conv":conv, "actor":row.actor_id})
+                if not allowed:
+                    raise ReconciliationRequired("inbox_membership_unverified")
         elif row.mode == "human" or row.assigned_user_id is not None:
             raise ReconciliationRequired("dispatch_human_active")
         # Inspect committed attempts while holding the same conversation lock as claim().

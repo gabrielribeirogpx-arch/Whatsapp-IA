@@ -14,7 +14,7 @@ Aplique o upgrade em uma base de teste já compatível antes de iniciar os proce
 Não há classificação automática de conversas existentes.
 
 Em uma instalação **exclusiva de teste**, sem canais reais, use
-`WAZZA_DISPATCH_AUTHORITY=1`, `WAZZA_SEND_RECEIPTS=1` e `WAZZA_SECTOR_INBOX=1`
+`WAZZA_DISPATCH_AUTHORITY=1`, `WAZZA_SEND_RECEIPTS=1`, `WAZZA_STATUS_RECEIPTS=1`, `WAZZA_INBOX_WAIT_RECOVERY=1` e `WAZZA_SECTOR_INBOX=1`
 no backend e `NEXT_PUBLIC_SECTOR_INBOX=1` no build do painel.
 As opções valem para toda a instalação. Não misture versões ou alterne para o cliente
 antigo com atendimentos ativos. O retorno precisa reconhecer a revisão e conservar as
@@ -45,9 +45,40 @@ exibida. `transfer` também exige `sector_id` e `reason`. Repetir o mesmo comand
 retorna o recibo original. O servidor serializa as mudanças na conversa e registra
 o movimento na mesma transação. O histórico fica em `GET /api/inbox/tickets/{protocol}/history`.
 
-A tela é de triagem, leitura e atribuição com atualização manual. O envio por intenção
-existente requer o responsável vinculado. O piloto bloqueia os comandos antigos de
-envio e atribuição e os streams individuais de chat. Ainda faltam o compositor nesta
-tela, gestão posterior dos vínculos, revisão das outras superfícies de acesso
-(inclusive CRM, notificações e clientes móveis), roteamento automático, expediente
-e validação de mídia e múltiplas linhas. Não ativar em ambiente compartilhado.
+## Resposta humana e troca de equipe
+
+Somente o responsável ativo e vinculado pode responder. O navegador mantém na
+sessão da aba o identificador da intenção, separado por agente, protocolo e revisão.
+A intenção nasce antes do primeiro PUT. O texto da resposta não é salvo nesse
+armazenamento. Um texto idêntico enviado de propósito recebe outro UUID.
+
+- `PUT /api/conversations/{id}/outbound/{intent}` exige `protocol` e `revision` do
+  atendimento atual e `message` para a primeira gravação. Clientes antigos sem a
+  revisão são recusados. As rotas antigas de envio, atribuição e os streams
+  individuais continuam indisponíveis durante o piloto.
+- `GET /api/inbox/conversations/{id}/outbound/{intent}?protocol=...&revision=...`
+  consulta a intenção do próprio agente sem publicar trabalho. Se a resposta
+  se perder, recarregue a mesma aba e abra o protocolo. O painel consulta o
+  resultado. Quando já há registro sem fila, **Retomar resposta** reutiliza o UUID.
+  Se ainda não há registro confirmado, a retomada precisa do texto. Uma tentativa
+  incerta exige conciliação e não permite reenvio automático.
+- Em **Gerenciar vínculos**, a administração altera uma equipe por vez.
+  `PUT /api/inbox/sectors/{id}/members` compara `expected` com a composição atual
+  antes de aplicar `agents`. Pelo menos um agente elegível precisa permanecer.
+  A revogação transfere os protocolos do agente de volta ao mesmo setor sem
+  responsável e preserva o modo humano. O motivo fica no histórico.
+- A tela visível consulta a fila a cada cinco segundos e ao recuperar foco.
+  A autoridade é conferida no servidor. Antes de transportar, o worker confere
+  a época do responsável, o vínculo e o papel ativo. Uma transmissão iniciada
+  pode terminar. Se houver conflito, atualize a fila antes de repetir a transferência.
+
+Para conferir o fluxo, empregue transporte local simulado. Interrompa a resposta
+HTTP do primeiro PUT depois da gravação e confira um só registro e um POST no
+simulador após recarregar. Teste separadamente a perda da confirmação do provedor.
+A intenção deve permanecer em conciliação até confirmação correlacionada. Retire
+um vínculo com entrega ainda aguardando na fila e confirme zero POST dessa intenção.
+
+O piloto ainda exige revisão de outras superfícies de acesso (CRM, notificações e
+clientes móveis), desligamento global de usuários com tickets pendentes, mídia,
+múltiplas linhas e operação fora do expediente. A atualização de tela depende de
+conectividade e não apaga conteúdo já lido. Não ativar em ambiente compartilhado.

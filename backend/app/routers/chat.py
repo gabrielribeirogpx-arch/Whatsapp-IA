@@ -611,6 +611,10 @@ async def _send_message(payload, request, tenant, db, *, intent=None, selected=N
                 raise HTTPException(409, str(exc)) from exc
         print("[SEND_MESSAGE STEP 10]")
         db.commit()
+        if intent is not None and sector_inbox.enabled():
+            # Sector clients re-read authorized history. Never broadcast a sector
+            # reply on a tenant-wide activity channel.
+            return message
         if intent is not None and contact:
             publish_contact_event(tenant_id=tenant.id, contact_id=contact.id, event=contact_event)
         if protected and intent is None:
@@ -654,6 +658,21 @@ async def _send_message(payload, request, tenant, db, *, intent=None, selected=N
         raise
 
 
+@router.get("/inbox/conversations/{conversation_id}/outbound/{intent_id}")
+def read_sector_intent(conversation_id: UUID, intent_id: UUID, protocol: UUID, revision: int,
+                       actor: TenantUser = Depends(sector_inbox.operator), db: Session = Depends(get_db)):
+    conversation = db.scalar(select(Conversation).where(
+        Conversation.id == conversation_id, Conversation.tenant_id == actor.tenant_id
+    ).with_for_update(read=True))
+    if not conversation:
+        raise HTTPException(404, "Atendimento não encontrado")
+    sector_inbox.check_sender(db, actor, conversation, protocol, revision)
+    if not inbox_intent.registered(db, intent_id):
+        raise HTTPException(404, "Intenção ainda não registrada")
+    state = inbox_intent.inspect_state(db, actor.tenant_id, conversation_id, actor.id, intent_id)
+    return {"id": intent_id, "state": state}
+
+
 @router.put("/conversations/{conversation_id}/outbound/{intent_id}")
 async def put_inbox_intent(
     conversation_id: UUID, intent_id: UUID, payload: InboxIntentRequest, request: Request,
@@ -675,7 +694,7 @@ async def put_inbox_intent(
     conversation = db.scalar(lookup.with_for_update() if sector_inbox.enabled() else lookup)
     if not conversation:
         raise HTTPException(404, "conversation_not_found")
-    sector_inbox.check_sender(db, actor, conversation)
+    sector_inbox.check_sender(db, actor, conversation, payload.protocol, payload.revision)
     if not inbox_intent.registered(db, intent_id):
         if body is None:
             raise HTTPException(404, "inbox_intent_not_registered")
