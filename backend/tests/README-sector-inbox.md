@@ -108,3 +108,33 @@ autoriza um template. A retomada em 24 horas fica pendente de uma fonte
 verificável de consentimento, do instante de entrada do cliente na linha e do
 template aprovado para a conta. O horário de uma gravação local e a disponibilidade
 de um cadastro de contato não bastam.
+
+## Consentimento no piloto
+
+A revisão `20270101_sector_permission` cria um registro de sinais e referencia
+a permissão no despacho existente. Não preenche consentimentos históricos.
+Use `WAZZA_WEBHOOK_CAPTURE_MODE=hold` e o piloto setorial de forma uniforme na
+API e nos workers. O ingresso direto deve passar pela captura assinada.
+Importações alternativas que não gravam os sinais ficam fora do piloto.
+
+No ambiente de teste, submeta textos sintéticos assinados pelo webhook da
+empresa. Só um novo recibo de texto com origem, conta, número e timestamp
+confirmados pode alimentar a janela. O limite é exclusivo em 24 horas.
+O cliente concede cada finalidade separadamente com `AUTORIZO ATENDIMENTO`,
+`AUTORIZO RETOMADA` ou `AUTORIZO PESQUISA`. Use `CANCELAR` seguido da finalidade
+para revogá-la ou `SAIR` ou `STOP` para revogar todas. Em empate prevalece a
+revogação. Uma saída sem horário confiável exige conciliação.
+
+Teste uma resposta humana reservada antes da saída e executada pelo worker
+após a saída. Mesmo que o contato autorize novamente, a autorização antiga
+não pode ser reaproveitada. Uma chamada que já começou pode terminar.
+A verificação é restrita ao envio humano protegido do piloto.
+
+O painel mostra as últimas dez alterações e o vencimento. A prévia de ausência
+é exibida apenas com janela aberta e atendimento autorizado. Depois do limite,
+um consentimento distinto permite consultar o modelo de utilidade
+`retomada_atendimento` em pt_BR, sem parâmetros, com identificador externo,
+sincronização e aprovação locais na conta vinculada. A prévia não envia nem
+comprova a aprovação em tempo real. Não há uso de dados de contato como
+consentimento presumido. A validação institucional do texto, do registro de
+aceite, da retenção e do catálogo externo continua pendente.

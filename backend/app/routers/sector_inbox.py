@@ -15,7 +15,7 @@ from app.models import Conversation, Tenant, TenantUser
 from app.models.inbox_sector import Membership, Movement, Sector, Ticket, now
 from app.routers.account import get_current_user
 from app.security.workspace_rbac import WorkspacePermission, require_permission, require_same_tenant
-from app.services import dispatch_authority, sector_calendar
+from app.services import dispatch_authority, sector_calendar, sector_policy
 from app.services.tenant_service import get_current_tenant
 
 router = APIRouter(prefix="/inbox", tags=["inbox"])
@@ -239,6 +239,17 @@ def board(actor: TenantUser = Depends(operator), db: Session = Depends(get_db)):
         "triage": [{"id": c.id, "name": c.name or c.phone_number} for c in waiting],
         "tickets": tickets,
     }
+
+
+@router.get("/tickets/{protocol}/policy")
+def policy(protocol: UUID, actor: TenantUser = Depends(operator), db: Session = Depends(get_db)):
+    phone = db.scalar(select(Conversation.phone_number).join(Ticket, Ticket.conversation_id == Conversation.id)
+                      .where(Conversation.tenant_id == actor.tenant_id, Ticket.tenant_id == actor.tenant_id,
+                             Ticket.protocol == protocol, Ticket.closed_at.is_(None),
+                             Ticket.sector_id.in_(member_sectors(actor))))
+    if not phone:
+        raise HTTPException(404, "Atendimento não encontrado")
+    return sector_policy.describe(db, actor.tenant_id, phone)
 
 
 @router.get("/tickets/{protocol}/history")

@@ -217,6 +217,11 @@ def _capture(raw, signature, route):
                                 data=data||jsonb_build_object('prep',CAST(:prep AS jsonb),'v2_phase','admitted')
                             WHERE id=:id AND tenant=:tenant AND state='held'
                         """),dict(id=row.id,tenant=owner.tenant_id,prep=json.dumps(descriptor)))
+                    if kind == "message" and os.getenv("WAZZA_SECTOR_INBOX") == "1":
+                        from app.services import sector_policy
+                        value = json.loads(projected)["entry"][0]["changes"][0]["value"]
+                        if value.get("messaging_product") == "whatsapp":
+                            sector_policy.record(db, owner, row.id, value)
                 if row is None:
                     previous = db.execute(text("""
                         SELECT data FROM whatsapp_ingress.receipt
@@ -235,6 +240,8 @@ def _capture(raw, signature, route):
 
 async def capture_if_enabled(request: Request) -> bool:
     mode = os.getenv("WAZZA_WEBHOOK_CAPTURE_MODE", "off")
+    if mode == "off" and os.getenv("WAZZA_SECTOR_INBOX") == "1":
+        raise HTTPException(503, "Captura de consentimentos indisponível")
     if mode not in ("hold", "off"):
         raise HTTPException(503, "Modo de captura inválido")
     signatures = request.headers.getlist("x-hub-signature-256")
