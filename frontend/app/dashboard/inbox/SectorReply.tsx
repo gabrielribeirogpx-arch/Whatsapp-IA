@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api";
 
-type Props = { agent: string; ticket: { id: string; protocol: string; revision: number } };
+type Props = { allowed: boolean; agent: string; ticket: { id: string; protocol: string; revision: number } };
 const labels: Record<string, string> = {
   pending: "Verificando resposta…",
   unconfirmed: "Sem confirmação. A consulta será repetida sem enviar novamente.",
@@ -22,7 +22,7 @@ const labels: Record<string, string> = {
 };
 const terminal = new Set(["accepted", "sent", "delivered", "read", "failed", "superseded"]);
 
-export function SectorReply({ agent, ticket }: Props) {
+export function SectorReply({ agent, ticket, allowed }: Props) {
   const { protocol, revision, id } = ticket;
   const key = ["inbox", agent, protocol, revision].join("/");
   const [draft, setDraft] = useState("");
@@ -76,7 +76,7 @@ export function SectorReply({ agent, ticket }: Props) {
   }, [intent, posting, id, protocol, revision, key, state === "blocked"]);
 
   async function send() {
-    if (active.current) return;
+    if (!allowed || active.current) return;
     active.current = true;
     const version = ++sequence.current;
     setPosting(true);
@@ -103,7 +103,7 @@ export function SectorReply({ agent, ticket }: Props) {
     }
   }
   const resume = state === "registered" || state === "missing";
-  const locked = posting || state === "unavailable" || state === "pending" || (!!intent && !resume);
+  const locked = !allowed || posting || state === "unavailable" || state === "pending" || (!!intent && !resume);
   return (
     <form className="grid gap-2 border-y py-3" onSubmit={e => { e.preventDefault(); void send(); }}>
       <label className="grid gap-1 text-sm">Resposta ao contato

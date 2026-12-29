@@ -39,12 +39,18 @@ def bind(db, operation, payload, *, actor=None, message=None):
         raise ReconciliationRequired("inbox_authority_changed")
     if actor is None and (conversation.mode == "human" or conversation.assigned_user_id is not None):
         raise ReconciliationRequired("dispatch_human_active")
+    permission = None
+    if actor is not None and os.getenv("WAZZA_SECTOR_INBOX") == "1":
+        from app.services.sector_policy import service_permission
+        permission = service_permission(db, tenant, payload["phone"], providers[0].id)
+        if permission is None:
+            raise ReconciliationRequired("service_permission_missing_or_expired")
     db.execute(text("""
         INSERT INTO whatsapp_dispatch_origin
-            (operation_id,tenant_id,conversation_id,provider_id,line,epoch,actor_id,inbox_message)
-        VALUES (:op,:tenant,:conv,:provider,:line,:epoch,:actor,:msg)
+            (operation_id,tenant_id,conversation_id,provider_id,line,epoch,actor_id,inbox_message,service_permission)
+        VALUES (:op,:tenant,:conv,:provider,:line,:epoch,:actor,:msg,:permission)
     """), {**scope, "op":operation, "provider":providers[0].id, "line":providers[0].phone_number_id,
-           "epoch":conversation.dispatch_epoch, "actor":actor, "msg":message})
+           "epoch":conversation.dispatch_epoch, "actor":actor, "msg":message, "permission":permission})
 
 
 @contextmanager
@@ -63,7 +69,7 @@ def permit(context, payload):
         if not db.scalar(text("SELECT pg_try_advisory_xact_lock(wazza_dispatch_lock(:conv))"), {"conv":conv}):
             raise RuntimeError("dispatch_busy_before_transport")
         row = db.execute(text("""
-            SELECT o.epoch, c.dispatch_epoch, c.mode, c.assigned_user_id, o.actor_id,
+            SELECT o.epoch, o.service_permission, o.superseded_at, c.dispatch_epoch, c.mode, c.assigned_user_id, o.actor_id,
                    p.phone_number_id, p.id AS provider, o.line, c.phone_number,
                    m.text AS body, m.from_me, m.sender_type
             FROM whatsapp_dispatch_origin o
@@ -75,7 +81,7 @@ def permit(context, payload):
         if (not row or row.line != context["phone_number_id"] or row.phone_number_id != row.line
                 or str(row.provider) != str(context["provider_id"]) or payload["to"] != row.phone_number):
             raise ReconciliationRequired("dispatch_scope_unverified")
-        if row.epoch != row.dispatch_epoch:
+        if row.superseded_at or row.epoch != row.dispatch_epoch:
             db.execute(text("""UPDATE whatsapp_dispatch_origin
                                SET superseded_at=coalesce(superseded_at,clock_timestamp())
                                WHERE operation_id=:op AND tenant_id=:tenant"""), params)
@@ -86,6 +92,8 @@ def permit(context, payload):
                     or row.sender_type != "human_agent" or payload.get("type") != "text"
                     or row.body != payload.get("text", {}).get("body")):
                 raise ReconciliationRequired("inbox_origin_unverified")
+            if row.service_permission is not None and os.getenv("WAZZA_SECTOR_INBOX") != "1":
+                raise ReconciliationRequired("sector_policy_unavailable")
             if os.getenv("WAZZA_SECTOR_INBOX") == "1":
                 # Hold the membership and active role through transport, under
                 # the existing dispatch lock that serializes owner changes.
@@ -99,6 +107,13 @@ def permit(context, payload):
                 """), {**params, "conv":conv, "actor":row.actor_id})
                 if not allowed:
                     raise ReconciliationRequired("inbox_membership_unverified")
+                from app.services.sector_policy import service_permission
+                grant = service_permission(db, params["tenant"], row.phone_number, row.provider)
+                if grant is None or grant != row.service_permission:
+                    db.execute(text("""UPDATE whatsapp_dispatch_origin SET superseded_at=clock_timestamp()
+                        WHERE operation_id=:op AND tenant_id=:tenant"""), params)
+                    db.commit()
+                    raise Superseded("service_permission_changed")
         elif row.mode == "human" or row.assigned_user_id is not None:
             raise ReconciliationRequired("dispatch_human_active")
         # Inspect committed attempts while holding the same conversation lock as claim().

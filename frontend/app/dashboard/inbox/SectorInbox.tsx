@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { SectorCalendar, type Hours } from "./SectorCalendar";
+import { ContactPolicy, type Policy } from "./ContactPolicy";
 import { SectorReply } from "./SectorReply";
 import { apiFetch, getMessagesByConversation, listWorkspaceUsers } from "@/lib/api";
 import type { Message, WorkspaceUser } from "@/lib/types";
@@ -26,7 +27,7 @@ async function request<T>(path: string, data?: object): Promise<T> {
 export default function SectorInbox() {
   const [board, setBoard] = useState<Board>();
   const [team, setTeam] = useState<WorkspaceUser[]>([]);
-  const [view, setView] = useState<{ ticket: Ticket; history: Movement[]; messages: Message[] }>();
+  const [view, setView] = useState<{ ticket: Ticket; policy: Policy; history: Movement[]; messages: Message[] }>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [filter, setFilter] = useState("");
@@ -53,6 +54,7 @@ export default function SectorInbox() {
       const details = ticket && {
         ticket,
         messages: await getMessagesByConversation(ticket.id),
+        policy: await request<Policy>("tickets/" + ticket.protocol + "/policy"),
         history: await request<Movement[]>("tickets/" + ticket.protocol + "/history"),
       };
       if (id !== generation.current) return;
@@ -203,9 +205,10 @@ export default function SectorInbox() {
           {ticket && view && <article key={ticket.protocol + "/" + ticket.revision} className="min-w-0 space-y-4 rounded-xl border bg-white p-4">
             <h2 className="font-semibold">{ticket.name}</h2>
             <p className="break-all text-sm">Protocolo {ticket.protocol}</p>
+            <ContactPolicy policy={view.policy} />
             {ticket.outside && <aside className="rounded-lg bg-amber-50 p-3 text-sm">
               <strong>Fora do expediente</strong>
-              {ticket.preview && <p>Prévia sem envio · {ticket.preview}</p>}
+              {ticket.preview && view.policy.allowed && <p>Prévia sem envio · {ticket.preview}</p>}
             </aside>}
             {view.messages.map(m => <p key={m.id} className="whitespace-pre-wrap break-words">{m.content || m.caption || "Anexo"}</p>)}
             <h3 className="border-t pt-3 font-medium">Histórico do atendimento</h3>
@@ -215,7 +218,7 @@ export default function SectorInbox() {
             </li>)}</ol>
             {!ticket.owner && <button className={button} onClick={() => move(ticket, "claim")}>Assumir atendimento</button>}
             {ticket.owner === board.agent && <>
-              <SectorReply ticket={ticket} agent={board.agent} />
+              <SectorReply allowed={view.policy.allowed} ticket={ticket} agent={board.agent} />
               <form className="grid gap-2" onSubmit={e => {
                 e.preventDefault(); move(ticket, "transfer", new FormData(e.currentTarget));
               }}>

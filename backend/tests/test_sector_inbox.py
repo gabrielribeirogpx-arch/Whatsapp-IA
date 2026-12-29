@@ -183,7 +183,7 @@ def test_receipt_observation_never_enqueues(monkeypatch, status):
     from app.services import inbox_intent
 
     actor = uuid4()
-    row = SimpleNamespace(state="unknown", delivery_state=None, history_hold_reason=None,
+    row = SimpleNamespace(state="unknown", delivery_state=None, history_hold_reason=None, superseded_at=None,
                           mode="human", epoch=4, dispatch_epoch=4, assigned_user_id=actor)
     reads = []
     monkeypatch.setattr(inbox_intent, "origin", lambda *args: row)

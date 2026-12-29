@@ -24,7 +24,7 @@ def registered(db, intent):
 def origin(db, tenant, conversation, actor, intent, body):
     row = db.execute(text("""
         SELECT m.text, c.phone_number, c.contact_id, c.dispatch_epoch, c.mode, c.assigned_user_id,
-               o.epoch, o.provider_id, a.state, a.delivery_state, a.history_hold_reason
+               o.epoch, o.provider_id, o.superseded_at, a.state, a.delivery_state, a.history_hold_reason
         FROM whatsapp_dispatch_origin o
         JOIN conversations c ON c.id=o.conversation_id AND c.tenant_id=o.tenant_id
         JOIN messages m ON m.id=o.inbox_message AND m.conversation_id=c.id AND m.tenant_id=o.tenant_id
@@ -44,7 +44,7 @@ def delivery(row, actor):
         return "reconciling"
     if row.state == "accepted":
         return row.delivery_state or "accepted"
-    if row.epoch != row.dispatch_epoch or row.mode != "human" or row.assigned_user_id != actor:
+    if row.superseded_at or row.epoch != row.dispatch_epoch or row.mode != "human" or row.assigned_user_id != actor:
         return "superseded"
     return None
 
