@@ -74,7 +74,7 @@ def validate_builder_graph(nodes: list[dict[str, Any]], edges: list[dict[str, An
     for node_id, node in by_id.items():
         data = node.get("data") or {}; kind = str(node.get("type") or data.get("type") or "").lower()
         if starts and node_id not in reachable: issues.append(_issue("NODE_ORPHAN", node, field="connections"))
-        terminal = any(bool(data.get(k)) for k in ("is_terminal", "isEnd", "isFinal", "endFlow"))
+        terminal = any(bool(data.get(k)) for k in ("is_terminal", "isTerminal", "isEnd", "isFinal", "endFlow"))
         if kind in {"message", "start"}:
             content = data.get("content") or data.get("text") or data.get("message")
             if not str(content or "").strip(): issues.append(_issue("MESSAGE_EMPTY", node, field="content"))

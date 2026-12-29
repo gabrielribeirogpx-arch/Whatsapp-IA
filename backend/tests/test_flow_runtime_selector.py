@@ -331,8 +331,11 @@ def test_restart_keyword_archives_active_v2_session_and_starts_at_snapshot_start
     )
 
     class _Result:
-        def scalar_one_or_none(self):
-            return previous
+        def scalars(self):
+            return self
+
+        def all(self):
+            return [previous]
 
     class _FakeDb:
         def __init__(self):
@@ -388,8 +391,11 @@ def test_active_waiting_v2_session_continues_for_numeric_choice() -> None:
     )
 
     class _Result:
-        def scalar_one_or_none(self):
-            return previous
+        def scalars(self):
+            return self
+
+        def all(self):
+            return [previous]
     class _FakeDb:
         def execute(self, *_args, **_kwargs):
             return _Result()
