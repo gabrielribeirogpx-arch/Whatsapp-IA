@@ -251,3 +251,29 @@ def test_sector_calendar_boundary_and_carry():
     assert next_slot(schedule, instant, 10).isoformat() == "2026-09-07T09:00:00-03:00"
     assert next_slot(schedule, instant, 20).isoformat() == "2026-09-07T09:10:00-03:00"
     assert next_slot(schedule, instant.replace(hour=20, minute=0), 0).isoformat() == "2026-09-07T09:00:00-03:00"
+
+
+def test_sector_survey_report_requires_both_membership_and_management(pilot):
+    p = pilot
+    url = f"{BOARD}/{p.a}/satisfaction?start=2027-01-01&end=2027-01-31"
+    for actor in (0, 1, 3, 4):
+        p.call(actor, url, code=403)
+    linked = p.sector(0, "Escuta", [0])["id"]
+    for start, end in [("2027-01-02", "2027-01-01"), ("2027-01-01", "2028-01-02")]:
+        p.call(0, f"{BOARD}/{linked}/satisfaction?start={start}&end={end}", code=422)
+
+
+def test_sector_survey_preview_requires_closure_scope_and_direct_capture(pilot, monkeypatch):
+    monkeypatch.setenv("WAZZA_WEBHOOK_CAPTURE_MODE", "off")
+    p = pilot
+    opened = p.move(0, "open", sector_id=p.a)
+    claimed = p.move(1, "claim", opened)
+    url = "/api/inbox/tickets/" + claimed["protocol"] + "/survey"
+    p.call(1, url, code=404)
+    p.move(1, "close", claimed)
+    p.call(3, url, code=404)
+    p.call(4, url, code=404)
+    assert p.call(1, url) == {"preview": None}
+    with Session(p.engine) as db:
+        assert db.get(Conversation, p.cid).mode == "human"
+        assert db.query(Message).filter(Message.from_me.is_(True)).count() == 0
