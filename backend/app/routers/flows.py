@@ -2375,6 +2375,7 @@ def create_tenant_flow(
     try:
         logger.info("[FLOW CREATE START]")
         tenant_uuid = _resolve_tenant_header(x_tenant_id)
+        require_same_tenant(current_user, tenant_uuid)
         logger.info(
             "[FLOW CREATE TENANT] tenant_id=%s header_present=%s request_state_tenant_id=%s",
             tenant_uuid,
@@ -2395,33 +2396,7 @@ def create_tenant_flow(
         initial_nodes = payload_data.get("nodes") or []
         initial_edges = payload_data.get("edges") or []
         logger.info("[FLOW CREATE INPUT] tenant_id=%s nodes_count=%s edges_count=%s", str(tenant_uuid), len(initial_nodes), len(initial_edges))
-        # TEMP DEBUG
-        print(
-            "CREATE FLOW:",
-            {
-                "name": payload_data.get("name"),
-                "description": payload_data.get("description"),
-                "is_active": payload_data.get("is_active"),
-                "trigger_type": payload_data.get("trigger_type"),
-                "priority": payload_data.get("priority"),
-                "nodes_count": len(initial_nodes),
-                "edges_count": len(initial_edges),
-            },
-        )
         flow_service = FlowService(db)
-        logger.info(
-            "[FLOW CREATE DB INSERT] tenant_id=%s flow_required_fields=%s version_required_fields=%s audit_enabled=%s",
-            tenant_uuid,
-            {
-                "name": payload_data.get("name"),
-                "trigger_type": payload_data.get("trigger_type"),
-                "priority": payload_data.get("priority"),
-                "status": payload_data.get("status"),
-                "is_active": payload_data.get("is_active"),
-            },
-            {"nodes_count": len(initial_nodes), "edges_count": len(initial_edges), "version": 1},
-            True,
-        )
         flow = flow_service.create_flow(
             tenant_id=tenant_uuid,
             data={"name": payload_data.get("name")},
@@ -2457,25 +2432,11 @@ def create_tenant_flow(
             version_id=first_version.id if first_version else flow.current_version_id,
             version=flow.version,
         )
-    except Exception as e:
-        failing_frame = traceback.extract_tb(e.__traceback__)[-1] if e.__traceback__ else None
-        logger.exception("[FLOW CREATE EXCEPTION]")
-        if failing_frame:
-            logger.error(
-                "[FLOW CREATE EXCEPTION] raised_at=%s:%s in %s line=%s",
-                failing_frame.filename,
-                failing_frame.lineno,
-                failing_frame.name,
-                failing_frame.line,
-            )
-        print(traceback.format_exc())
-        return JSONResponse(
-            status_code=500,
-            content={
-                "error": str(e),
-                "type": type(e).__name__,
-            },
-        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("event=flow_create_error kind=%s", type(exc).__name__)
+        return JSONResponse(status_code=500, content={"error": "FLOW_CREATE_FAILED", "type": "InternalError"})
 
 
 @crud_router.get("", dependencies=[Depends(require_flow_view)])
@@ -3582,25 +3543,17 @@ class FlowSimulationPayload(BaseModel):
     message: str | None = None
 
 
-@crud_router.post("/{flow_id}/simulate", dependencies=[Depends(require_flow_view)])
+@crud_router.post("/{flow_id}/simulate")
 async def simulate_tenant_flow(
     flow_id: str,
     payload: FlowSimulationPayload,
     x_tenant_id: str | None = Header(default=None, alias="X-Tenant-ID"),
     db: Session = Depends(get_db),
+    actor: TenantUser = Depends(require_flow_view),
 ):
     try:
-        import traceback
-
-        print("[SIMULATOR START REQUEST]", flow_id)
         tenant_uuid = _resolve_tenant_header(x_tenant_id)
-        logger.info("[SIMULATOR START REQUEST]")
-        logger.info("[SIMULATOR TENANT] %s", str(tenant_uuid))
-        print("[SIMULATOR TENANT OK]")
-        logger.info("[SIMULATOR FLOW_ID] %s", flow_id)
-        print("[SIMULATOR FLOW_ID]", flow_id)
-        print("[SIMULATOR PAYLOAD OK]", payload.model_dump())
-
+        require_same_tenant(actor, tenant_uuid)
         flow = _get_flow_by_identifier(db=db, flow_id=flow_id, tenant_id=tenant_uuid)
         if not flow:
             raise HTTPException(status_code=404, detail="Flow não encontrado")
@@ -3616,14 +3569,10 @@ async def simulate_tenant_flow(
             )
 
         nodes, edges = _published_runtime_graph_from_version(published_version)
-        graph_source = "flow_versions"
-        logger.info("[GRAPH SOURCE] %s", graph_source)
-        print("[SIMULATOR GRAPH LOADED]")
-        print("[SIMULATOR GRAPH SOURCE]", graph_source)
-        logger.info("[GRAPH NODES COUNT] %s", len(nodes))
-        print("[SIMULATOR NODES COUNT]", len(nodes))
-        logger.info("[GRAPH EDGES COUNT] %s", len(edges))
 
+        node_ids = [str(n.get("id") or "").strip() for n in nodes if isinstance(n, dict)]
+        if len(node_ids) != len(nodes) or "" in node_ids or len(set(node_ids)) != len(nodes):
+            raise HTTPException(status_code=422, detail={"code": "SIMULATION_NODE_ID_INVALID"})
         validation = validate_flow_graph(nodes, edges, mode="simulate")
         if validation["errors"]:
             return JSONResponse(
@@ -3645,7 +3594,7 @@ async def simulate_tenant_flow(
         if not start_node:
             raise HTTPException(
                 status_code=422,
-                detail=f"Nenhum node encontrado na fonte {graph_source}",
+                detail="Nenhum node encontrado na publicação",
             )
 
         # Keep runtime semantics unchanged while ensuring the simulator never
@@ -3677,32 +3626,7 @@ async def simulate_tenant_flow(
 
         session_id = (payload.session_id or "").strip() or "default"
         message = (payload.message or "").strip()
-        normalized_message = message.lower()
 
-        logger.info("[SIMULATOR SESSION_ID] %s", session_id)
-        logger.info("[SIMULATOR SESSION BACKEND] db")
-
-        def find_node(nid: str | None):
-            if nid is None:
-                return None
-            return next((n for n in nodes if str(n.get("id")) == str(nid)), None)
-
-        def get_next_node_id(source_node_id: str, selected_handle: str | None = None) -> str | None:
-            outgoing = [e for e in edges if isinstance(e, dict) and str(e.get("source")) == str(source_node_id)]
-            if not outgoing:
-                return None
-            if selected_handle is not None:
-                selected = next(
-                    (
-                        e
-                        for e in outgoing
-                        if str(e.get("sourceHandle") or (e.get("data") or {}).get("sourceHandle") or "").lower() == selected_handle.lower()
-                    ),
-                    None,
-                )
-                if selected:
-                    return str(selected.get("target"))
-            return str(outgoing[0].get("target"))
 
         simulator_user_identifier = f"simulator:{session_id}"
         sim_session = (
@@ -3715,8 +3639,16 @@ async def simulate_tenant_flow(
             .first()
         )
         is_new_session = sim_session is None
-        logger.info("[SIMULATOR SESSION NEW] %s", is_new_session)
-        print("[SIMULATOR SESSION LOADED]", {"is_new": is_new_session, "session_id": session_id})
+        if sim_session is not None:
+            context = sim_session.context if isinstance(sim_session.context, dict) else {}
+            if (context.get("simulator") is not True or sim_session.conversation_id is not None
+                    or context.get("actor_id") != str(actor.id)
+                    or sim_session.flow_version_id != published_version.id
+                    or (sim_session.current_node_id and str(sim_session.current_node_id) not in reachable_ids)):
+                raise HTTPException(status_code=409, detail={
+                    "code": "SIMULATION_RESTART_REQUIRED",
+                    "message": "Reinicie a simulação para usar a publicação atual.",
+                })
 
         reply = ""
         messages: list[str] = []
@@ -3729,18 +3661,11 @@ async def simulate_tenant_flow(
             events = runtime_result.get("events")
             if not isinstance(events, list):
                 events = []
-            logger.info("[SIMULATOR EVENTS BUILT] %s", events)
-            print("[SIMULATOR EVENTS BUILT]", events)
             message_events = [
                 event for event in events
                 if isinstance(event, dict) and str(event.get("type") or "").strip().lower() == "send_message"
             ]
-            logger.info("[SIMULATOR MESSAGE EVENTS COUNT] %s", len(message_events))
-            print("[SIMULATOR MESSAGE EVENTS COUNT]", len(message_events))
             extracted = [str(event.get("text") or "").strip() for event in message_events if str(event.get("text") or "").strip()]
-            if extracted:
-                logger.info("[SIMULATOR REPLY TEXT] %s", "\\n\\n".join(extracted))
-                print("[SIMULATOR REPLY TEXT]", "\\n\\n".join(extracted))
             return extracted
 
         if is_new_session:
@@ -3750,8 +3675,8 @@ async def simulate_tenant_flow(
                 start_node_id=start_node_id,
                 user_input=message,
                 tenant_id=str(tenant_uuid),
-                wa_id=session_id,
-                db=db,
+                wa_id=None,
+                db=None,
                 context={"channel": "simulator"},
             )
             messages = _extract_messages_from_runtime_result(runtime_result)
@@ -3767,15 +3692,12 @@ async def simulate_tenant_flow(
                 conversation_id=None,
                 current_node_id=next_node_id,
                 status="running" if next_node_id else "finished",
-                context={"simulator": True, "session_id": session_id},
+                context={"simulator": True, "session_id": session_id, "actor_id": str(actor.id)},
                 variables={},
             )
             db.add(sim_session)
-            logger.info("[SIMULATOR CURRENT NODE] %s", current_node_id)
-            logger.info("[SIMULATOR NEXT NODE SAVED] %s", next_node_id)
         else:
             current_node_id = sim_session.current_node_id
-            logger.info("[SIMULATOR CURRENT NODE] %s", current_node_id)
 
             if not current_node_id:
                 reply = "Simulação finalizada. Clique em Reiniciar simulação para começar novamente."
@@ -3786,8 +3708,8 @@ async def simulate_tenant_flow(
                     start_node_id=str(current_node_id),
                     user_input=message,
                     tenant_id=str(tenant_uuid),
-                    wa_id=session_id,
-                    db=db,
+                    wa_id=None,
+                    db=None,
                     context={"channel": "simulator"},
                 )
                 messages = _extract_messages_from_runtime_result(runtime_result)
@@ -3800,7 +3722,6 @@ async def simulate_tenant_flow(
 
                 set_current_node_id(sim_session, next_node_id, "flow_simulator_next_node")
                 sim_session.status = "running" if next_node_id else "finished"
-                logger.info("[SIMULATOR NEXT NODE SAVED] %s", next_node_id)
 
         db.commit()
         result = {
@@ -3815,21 +3736,16 @@ async def simulate_tenant_flow(
             "next_node_id": next_node_id,
             "selected_edge": None,
         }
-        logger.info("[SIMULATOR RESPONSE] %s", result)
-        print("[SIMULATOR RESPONSE BUILT]", result)
         return JSONResponse(status_code=200, content=result)
     except HTTPException as e:
-        logger.exception("[SIMULATOR ERROR] HTTPException flow_id=%s", flow_id)
-        detail = e.detail if isinstance(e.detail, (str, dict, list)) else str(e.detail)
         return JSONResponse(
             status_code=e.status_code,
-            content={"success": False, "error": "SIMULATOR_HTTP_ERROR", "detail": detail, "type": type(e).__name__},
+            content={"success": False, "error": "SIMULATOR_HTTP_ERROR", "detail": e.detail, "type": type(e).__name__},
         )
     except Exception as e:
-        print("[SIMULATOR ERROR]", repr(e))
-        print("[SIMULATOR TRACEBACK]", traceback.format_exc())
-        logger.exception("[SIMULATOR ERROR] flow_id=%s", flow_id)
+        logger.error("event=simulation_error kind=%s", type(e).__name__)
         return JSONResponse(
             status_code=500,
-            content={"success": False, "error": "SIMULATOR_INTERNAL_ERROR", "detail": str(e), "type": type(e).__name__},
+            content={"success": False, "error": "SIMULATOR_INTERNAL_ERROR",
+                     "detail": "Não foi possível simular o fluxo.", "type": "InternalError"},
         )

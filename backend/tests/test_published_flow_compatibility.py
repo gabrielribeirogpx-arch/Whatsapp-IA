@@ -146,6 +146,10 @@ def test_editor_save_publish_simulate_uses_published_revision(database):
         assert next_publication.status_code == 200, next_publication.text
         assert next_publication.json()["version_id"] != version
         assert next_publication.json()["snapshot_hash"] != published.json()["snapshot_hash"]
+        # A stale preview cannot execute the newly published graph at the old cursor.
+        stale = client.post(f"{url}/simulate", json={"session_id": "editor-preview"})
+        assert stale.status_code == 409
+        assert stale.json()["detail"]["code"] == "SIMULATION_RESTART_REQUIRED"
         new_preview = client.post(f"{url}/simulate", json={"session_id": "next-preview"})
         assert new_preview.status_code == 200, new_preview.text
         assert new_preview.json()["reply"] == "Rascunho posterior"

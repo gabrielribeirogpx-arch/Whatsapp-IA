@@ -8,6 +8,7 @@ import traceback
 import unicodedata
 from typing import Any
 
+from fastapi import HTTPException
 from sqlalchemy.orm import Session
 
 from app.services.flow_engine_service import get_flow_for_builder
@@ -34,6 +35,8 @@ def _stack_trace() -> str:
 
 
 def _log_new_engine_node_send_trace(*, executor: str, text: Any, context: dict[str, Any], node_id: Any, node_type: str, message_type: str) -> None:
+    if context.get("channel") == "simulator":
+        return
     log_message_origin_trace(
         executor=executor,
         flow_id=context.get("flow_id"),
@@ -181,7 +184,13 @@ async def execute_node_chain_until_reply(
     events: list[dict[str, Any]] = []
     response_node_id: str | None = None
     logger.info("[CORE EXECUTOR START] tenant_id=%s wa_id=%s start_node_id=%s context=%s", tenant_id, wa_id, start_node_id, context)
+    simulating = context.get("channel") == "simulator"
+    visited = set()
     while cursor:
+        if simulating:
+            if str(cursor) in visited:
+                raise HTTPException(status_code=422, detail={"code": "SIMULATION_AUTO_CYCLE"})
+            visited.add(str(cursor))
         node = node_map.get(str(cursor))
         if not node:
             record_event(db, trace_context, TraceEventType.NODE_FAILED, metadata={"node_id": str(cursor), "error": "node_not_found"})
@@ -193,8 +202,8 @@ async def execute_node_chain_until_reply(
 
         if ntype == "message":
             reply = str(data.get("text") or data.get("content") or data.get("label") or "")
-            logger.info("[MESSAGE SENT] node_id=%s", cursor)
-            logger.info("[CORE REPLY BUILT] node_id=%s reply_summary=%s", cursor, _summarize_reply(reply))
+            logger.info("[MESSAGE BUILT] node_id=%s", cursor)
+            logger.info("[CORE REPLY BUILT] node_id=%s reply_summary=%s", cursor, "[preview]" if simulating else _summarize_reply(reply))
             if reply:
                 _log_new_engine_node_send_trace(
                     executor="execute_node_chain_until_reply",
@@ -205,7 +214,7 @@ async def execute_node_chain_until_reply(
                     message_type="text",
                 )
                 events.append({"type": "send_message", "text": reply, "flow_engine": "new", "flow_executor": "execute_node_chain_until_reply", "node_id": str(cursor), "node_type": ntype})
-                logger.info("[FLOW EVENTS BUILT] node_id=%s events=%s", cursor, events)
+                logger.info("[FLOW EVENTS BUILT] node_id=%s count=%s", cursor, len(events))
             response_node_id = str(cursor)
             next_id = find_next(str(cursor), ["default", "", "output"])
             next_node = node_map.get(str(next_id)) if next_id else None
@@ -340,7 +349,7 @@ async def execute_node_chain_until_reply(
                 matched_handle = str(matched_option.get("handleId") or matched_option.get("id") or "")
                 matched_title = str(matched_option.get("label") or "")
                 option_value = matched_handle
-                logger.info("[CHOICE LIST RESPONSE] node_id=%s selected_row_id=%s selected_title=%s", cursor, matched_handle, matched_title)
+                logger.info("[CHOICE LIST RESPONSE] node_id=%s selected_row_id=%s selected_title=%s", cursor, matched_handle, "[preview]" if simulating else matched_title)
                 events.append({"type": "analytics", "event_type": "LIST_SELECTED", "node_id": str(cursor), "option_id": matched_handle})
                 next_choice_node = find_next(str(cursor), [matched_handle])
                 logger.info("[CHOICE OPTION RESOLVED] node_id=%s option_value=%s next_node=%s", cursor, option_value, next_choice_node)
@@ -364,7 +373,7 @@ async def execute_node_chain_until_reply(
                     diagnostic_flow_id,
                     "list",
                     len(choice_options),
-                    _diagnostic_payload_summary(events[-1]),
+                    "[preview]" if simulating else _diagnostic_payload_summary(events[-1]),
                 )
             response_node_id = str(cursor)
             return _result(pending=False, events=events, response_node_id=response_node_id, next_node_id=str(cursor))
@@ -385,8 +394,11 @@ async def execute_node_chain_until_reply(
             logger.info("[DELAY SECONDS] %s", seconds)
             next_id = find_next(str(cursor), ["default", "", "output"])
             events.append({"type": "delay", "seconds": seconds})
-            logger.info("[FLOW EVENTS BUILT] node_id=%s events=%s", cursor, events)
-            if seconds <= 5 or context.get("channel") == "simulator":
+            logger.info("[FLOW EVENTS BUILT] node_id=%s count=%s", cursor, len(events))
+            if simulating:
+                cursor = next_id
+                continue
+            if seconds <= 5:
                 await asyncio.sleep(seconds)
             else:
                 return _result(
