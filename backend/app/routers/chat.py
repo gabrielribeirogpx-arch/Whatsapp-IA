@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session, load_only, selectinload
 from app.database import get_db
 from app.db.session import SessionLocal
 from app.routers.account import get_current_user
+from app.routers import sector_inbox
 from app.security.workspace_rbac import require_same_tenant
 from app.models import Contact, ContactEvent, Conversation, ConversationLog, Message, Tenant, TenantUser
 from app.schemas.chat import (
@@ -55,6 +56,7 @@ from app.services.tenant_service import (
 from app.services.queue import enqueue_send_message
 
 router = APIRouter(tags=["chat"])
+router.include_router(sector_inbox.router)
 logger = logging.getLogger(__name__)
 
 
@@ -189,6 +191,7 @@ def _inbox_tenant(
 def list_conversations(
     limit: Annotated[int | None, Query(ge=1, le=100)] = None,
     tenant: Tenant = Depends(_inbox_tenant),
+    actor: TenantUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     try:
@@ -209,7 +212,7 @@ def list_conversations(
                         Conversation.updated_at,
                     )
                 )
-                .where(Conversation.tenant_id == tenant.id)
+                .where(Conversation.tenant_id == tenant.id, sector_inbox.visible(actor, Conversation.id))
                 .order_by(desc(Conversation.updated_at), desc(Conversation.id))
             )
             .scalars()
@@ -248,7 +251,8 @@ def list_conversations(
             last_message_item = (
                 db.execute(
                     select(Message)
-                    .where(Message.conversation_id == conversation.id, Message.tenant_id == tenant.id)
+                    .where(Message.conversation_id == conversation.id, Message.tenant_id == tenant.id,
+                       sector_inbox.visible(actor, Message.conversation_id))
                     .order_by(desc(Message.created_at), desc(Message.id))
                     .limit(1)
                 )
@@ -281,13 +285,14 @@ def list_conversations(
 def get_messages(
     phone: str,
     tenant: Tenant = Depends(_inbox_tenant),
+    actor: TenantUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     sanitized_phone = normalize_phone(phone)
     conversation = db.execute(
         select(Conversation)
         .options(load_only(Conversation.id))
-        .where(Conversation.tenant_id == tenant.id, Conversation.phone_number == sanitized_phone)
+        .where(Conversation.tenant_id == tenant.id, sector_inbox.visible(actor, Conversation.id), Conversation.phone_number == sanitized_phone)
         .order_by(desc(Conversation.updated_at), desc(Conversation.id))
     ).scalars().first()
     if not conversation:
@@ -296,7 +301,8 @@ def get_messages(
     items = (
         db.execute(
             select(Message)
-            .where(Message.conversation_id == conversation.id, Message.tenant_id == tenant.id)
+            .where(Message.conversation_id == conversation.id, Message.tenant_id == tenant.id,
+                       sector_inbox.visible(actor, Message.conversation_id))
             .order_by(Message.created_at.asc(), Message.id.asc())
         )
         .scalars()
@@ -311,6 +317,7 @@ def get_messages(
 def get_messages_by_conversation(
     conversation_id: UUID,
     tenant: Tenant = Depends(_inbox_tenant),
+    actor: TenantUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     messages = (
@@ -318,6 +325,7 @@ def get_messages_by_conversation(
         .join(Conversation, Message.conversation_id == Conversation.id)
         .filter(
             Message.conversation_id == conversation_id,
+            sector_inbox.visible(actor, Message.conversation_id),
             Message.tenant_id == tenant.id,
             Conversation.tenant_id == tenant.id,
         )
@@ -330,12 +338,13 @@ def get_messages_by_conversation(
 def get_messages_by_contact(
     contact_id: UUID,
     tenant: Tenant = Depends(_inbox_tenant),
+    actor: TenantUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     conversation = db.execute(
         select(Conversation)
         .options(load_only(Conversation.id))
-        .where(Conversation.tenant_id == tenant.id, Conversation.contact_id == contact_id)
+        .where(Conversation.tenant_id == tenant.id, sector_inbox.visible(actor, Conversation.id), Conversation.contact_id == contact_id)
         .order_by(desc(Conversation.updated_at), desc(Conversation.id))
     ).scalars().first()
     if not conversation:
@@ -344,7 +353,8 @@ def get_messages_by_contact(
     items = (
         db.execute(
             select(Message)
-            .where(Message.conversation_id == conversation.id, Message.tenant_id == tenant.id)
+            .where(Message.conversation_id == conversation.id, Message.tenant_id == tenant.id,
+                       sector_inbox.visible(actor, Message.conversation_id))
             .order_by(Message.created_at.asc(), Message.id.asc())
         )
         .scalars()
@@ -357,6 +367,7 @@ def get_messages_by_contact(
 def get_conversation_logs(
     conversation_id: UUID,
     tenant: Tenant = Depends(_inbox_tenant),
+    actor: TenantUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     logs = (
@@ -365,6 +376,7 @@ def get_conversation_logs(
             .where(
                 ConversationLog.tenant_id == tenant.id,
                 ConversationLog.conversation_id == conversation_id,
+                sector_inbox.visible(actor, ConversationLog.conversation_id),
             )
             .order_by(ConversationLog.created_at.asc(), ConversationLog.id.asc())
         )
@@ -486,6 +498,7 @@ async def send_message(
     tenant: Tenant = Depends(get_current_tenant),
     db: Session = Depends(get_db),
 ):
+    sector_inbox.legacy_only()
     return await _send_message(payload, request, tenant, db)
 
 
@@ -658,10 +671,11 @@ async def put_inbox_intent(
     if body == "":
         raise HTTPException(422, "empty_message")
     inbox_intent.lock_intent(db, intent_id)
-    conversation = db.scalar(select(Conversation).where(Conversation.tenant_id == tenant.id,
-                                                         Conversation.id == conversation_id))
+    lookup = select(Conversation).where(Conversation.tenant_id == tenant.id, Conversation.id == conversation_id)
+    conversation = db.scalar(lookup.with_for_update() if sector_inbox.enabled() else lookup)
     if not conversation:
         raise HTTPException(404, "conversation_not_found")
+    sector_inbox.check_sender(db, actor, conversation)
     if not inbox_intent.registered(db, intent_id):
         if body is None:
             raise HTTPException(404, "inbox_intent_not_registered")
@@ -701,6 +715,7 @@ async def take_over(
     current_user: TenantUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    sector_inbox.legacy_only()
     sanitized_phone = normalize_phone(phone)
     print("PHONE_NORMALIZED:", sanitized_phone)
     conversation = db.execute(
@@ -753,6 +768,7 @@ async def assign_conversation(
     current_user: TenantUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    sector_inbox.legacy_only()
     conversation = (
         db.execute(
             select(Conversation).where(
@@ -811,6 +827,7 @@ async def update_conversation_mode(
     tenant: Tenant = Depends(get_current_tenant),
     db: Session = Depends(get_db),
 ):
+    sector_inbox.legacy_only()
     conversation = (
         db.execute(
             select(Conversation).where(
@@ -903,6 +920,7 @@ async def update_conversation_mode(
 
 @router.get("/stream/messages/{phone}")
 async def stream_messages(phone: str, tenant: Tenant = Depends(get_current_tenant)):
+    sector_inbox.legacy_only()
     sanitized_phone = normalize_phone(phone)
     print("PHONE_NORMALIZED:", sanitized_phone)
     channel = f"{tenant.id}:{sanitized_phone}"
@@ -927,6 +945,9 @@ async def ws_messages(
     websocket: WebSocket,
     conversation_id: UUID,
 ):
+    if sector_inbox.enabled():
+        await websocket.close(code=1008)
+        return
     print("[WS HANDSHAKE START MESSAGES]", conversation_id)
     tenant_id_raw = str(websocket.query_params.get("tenant_id") or "").strip()
     token = str(websocket.query_params.get("token") or "").strip()
@@ -1030,6 +1051,7 @@ async def stream_messages_by_conversation(
     tenant: Tenant = Depends(get_current_tenant),
     db: Session = Depends(get_db),
 ):
+    sector_inbox.legacy_only()
     conversation = (
         db.execute(
             select(Conversation)
