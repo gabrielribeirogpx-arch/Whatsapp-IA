@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
 
-const labels = { away: "Enviar aviso de ausência", survey: "Convidar para pesquisa", resume: "Enviar modelo de retomada" };
+const labels = { menu: "Enviar menu de setores", away: "Enviar aviso de ausência", survey: "Convidar para pesquisa", resume: "Enviar modelo de retomada" };
 const states: Record<string, string> = {
   registered: "Registrado, aguardando fila", queued: "Na fila", accepted: "Aceito pelo provedor",
   sent: "Enviado", delivered: "Entregue", read: "Lido", failed: "Falhou", superseded: "Aviso bloqueado ou expirado",

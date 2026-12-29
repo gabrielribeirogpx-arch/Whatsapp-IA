@@ -208,9 +208,11 @@ def _capture(raw, signature, route):
                 """), {**params,"data":json.dumps(data),"state":"held"}).first()
                 if row is not None:
                     if kind == "message" and os.getenv("WAZZA_SECTOR_INBOX") == "1":
-                        from app.services import sector_survey
+                        from app.services import sector_survey, sector_menu
                         value = json.loads(projected)["entry"][0]["changes"][0]["value"]
-                        if value.get("messaging_product") == "whatsapp" and sector_survey.consume(db, owner, row.id, value):
+                        if value.get("messaging_product") == "whatsapp" and (
+                            sector_survey.consume(db, owner, row.id, value) or sector_menu.consume(db, owner, row.id, value)
+                        ):
                             continue
                     descriptor = admission(db, owner, kind, projected, initial=row.id)
                     if not descriptor and kind == "message":
@@ -283,7 +285,7 @@ def release_text(receipt_id: int) -> str:
             return "done" if reconcile(guard, receipt_id) else "awaiting_operation"
         if receipt["state"] == "done" and receipt["data"].get("v2_turn"):
             return "done"
-        if receipt["state"] == "done" and receipt["data"].get("completion", {}).get("kind") in ("human_inbox_v1", "v2_no_restart", "sector_survey"):
+        if receipt["state"] == "done" and receipt["data"].get("completion", {}).get("kind") in ("human_inbox_v1", "v2_no_restart", "sector_survey", "sector_menu"):
             return "done"
         from app.services import text_checkpoint as checkpoint
         phase = receipt["data"].get("v2_phase")

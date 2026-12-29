@@ -12,10 +12,10 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.models import Conversation, Tenant, TenantUser
-from app.models.inbox_sector import Membership, Movement, Sector, Ticket, now
+from app.models.inbox_sector import Membership, MenuEvent, Movement, Sector, Ticket, now
 from app.routers.account import get_current_user
 from app.security.workspace_rbac import WorkspacePermission, require_permission, require_same_tenant
-from app.services import dispatch_authority, sector_calendar, sector_policy, sector_survey
+from app.services import dispatch_authority, sector_calendar, sector_menu, sector_policy, sector_survey
 from app.services.tenant_service import get_current_tenant
 
 router = APIRouter(prefix="/inbox", tags=["inbox"])
@@ -233,7 +233,10 @@ def board(actor: TenantUser = Depends(operator), db: Session = Depends(get_db)):
                      "queued_at": t.queued_at} for t, c in rows]
     from app.services import sector_notices
     sector_calendar.annotate(tickets, sectors, now())
+    menu = sector_menu.describe(db, tenant) if sector_menu.enabled() else None
     return {
+        "menu": menu if actor.role in MANAGERS else None,
+        "menu_enabled": bool(menu and menu["enabled"]),
         "notices_enabled": sector_notices.enabled(),
         "calendars": {s.id: s.service_calendar for s in sectors if s.service_calendar} if actor.role in MANAGERS else {},
         "teams": teams, "agent": actor.id, "manage": actor.role in MANAGERS,
@@ -282,10 +285,17 @@ def history(protocol: UUID, actor: TenantUser = Depends(operator), db: Session =
         Ticket.protocol == protocol, Ticket.tenant_id == actor.tenant_id, Movement.tenant_id == actor.tenant_id,
         Ticket.sector_id.in_(member_sectors(actor)),
     ).order_by(Movement.revision)).all()
-    if not events:
+    movements = [{"revision": m.revision, "at": m.created_at, "sector": m.sector_id,
+                  "actor": m.actor_id, "kind": m.kind, "reason": m.reason} for m in events]
+    choices = db.scalars(select(MenuEvent).join(Ticket, MenuEvent.protocol == Ticket.protocol).where(
+        Ticket.protocol == protocol, Ticket.tenant_id == actor.tenant_id, MenuEvent.tenant_id == actor.tenant_id,
+        MenuEvent.revision.is_not(None), Ticket.sector_id.in_(member_sectors(actor)),
+    ))
+    movements.extend(dict(revision=e.revision, at=e.created_at, sector=e.sector_id, actor=None,
+                          kind="menu", reason=e.reason) for e in choices)
+    if not movements:
         raise HTTPException(404, "Atendimento não encontrado")
-    return [{"revision": m.revision, "at": m.created_at, "sector": m.sector_id,
-             "actor": m.actor_id, "kind": m.kind, "reason": m.reason} for m in events]
+    return sorted(movements, key=lambda row: row["revision"])
 
 
 def receipt(move):
@@ -379,8 +389,48 @@ def move_ticket(conversation_id: UUID, body: Action, actor: TenantUser = Depends
 
 @router.get("/tickets/{protocol}/notices/{kind}")
 @router.post("/tickets/{protocol}/notices/{kind}")
-def notice(protocol: UUID, kind: Literal["away", "resume", "survey"], revision: int, request: Request,
+def notice(protocol: UUID, kind: Literal["away", "resume", "survey", "menu"], revision: int, request: Request,
            actor: TenantUser = Depends(operator), db: Session = Depends(get_db)):
     from app.services import sector_notices
     return sector_notices.reserve(db, actor.tenant_id, actor.id, protocol, revision, kind,
                                   enqueue=request.method == "POST")
+
+
+class MenuIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+    revision: int = Field(ge=0)
+    options: list[UUID] = Field(min_length=6, max_length=6)
+    fallback: UUID
+
+
+class Simulation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    revision: int = Field(gt=0)
+    message: str = Field(min_length=1, max_length=120)
+
+
+def menu_manager(actor: TenantUser = Depends(operator)):
+    require_permission(actor, WorkspacePermission.MANAGE_USERS)
+    if not sector_menu.enabled():
+        raise HTTPException(404, "Menu indisponível")
+    return actor
+
+
+@router.put("/sector-menu")
+def publish_menu(body: MenuIn, actor: TenantUser = Depends(menu_manager), db: Session = Depends(get_db)):
+    result = sector_menu.save(db, actor, body)
+    commit(db)
+    return result
+
+
+@router.post("/sector-menu/simulate")
+def simulate_menu(body: Simulation, actor: TenantUser = Depends(menu_manager), db: Session = Depends(get_db)):
+    rule = sector_menu.current(db, actor.tenant_id)
+    if not rule or not rule.enabled or body.revision != rule.revision:
+        raise HTTPException(409, "Atualize o menu publicado")
+    names = sector_menu.active_names(db, actor.tenant_id)
+    result = sector_menu.choose(rule, names, body.message)
+    return {"prompt": sector_menu.render(rule, names),
+            "destination": names.get(result[0], "Triagem manual") if result else None,
+            "reason": result[1] if result else "Fora do menu"}

@@ -96,7 +96,7 @@ def plan(db, tenant, protocol, actor, kind, revision):
     last = sector_policy.latest(db, scope)
     stamp = sector_policy.utc_seconds()
     require(last and last <= stamp and sector_policy.window(last, stamp) == (kind != "resume"))
-    grant = sector_policy.grant(db, scope, "service" if kind == "away" else kind)
+    grant = sector_policy.grant(db, scope, "service" if kind in ("away", "menu") else kind)
     require(grant)
     template = None
     payload = {"messaging_product": "whatsapp", "to": c.phone_number}
@@ -121,6 +121,10 @@ def plan(db, tenant, protocol, actor, kind, revision):
                 Ticket.tenant_id == tenant, Ticket.conversation_id == c.id,
                 Ticket.protocol != protocol, Ticket.queued_at >= ticket.closed_at)))
             content = sector_survey.preview(db, ticket, c.phone_number)
+        elif kind == "menu":
+            from app.services import sector_menu
+            require(sector_menu.enabled())
+            content = sector_menu.render(sector_menu.current(db, tenant, protect=True), sector_menu.active_names(db, tenant))
         else:
             require(kind == "away")
             entry = {"owner": None, "sector": sector.id, "protocol": protocol}
