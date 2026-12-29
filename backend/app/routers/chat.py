@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from datetime import datetime
-from typing import List
+from typing import Annotated, List
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session, load_only, selectinload
 from app.database import get_db
 from app.db.session import SessionLocal
 from app.routers.account import get_current_user
+from app.security.workspace_rbac import require_same_tenant
 from app.models import Contact, ContactEvent, Conversation, ConversationLog, Message, Tenant, TenantUser
 from app.schemas.chat import (
     ContactOut,
@@ -176,10 +177,18 @@ def tenant_login(payload: TenantLoginRequest, db: Session = Depends(get_db)):
     )
 
 
+def _inbox_tenant(
+    tenant: Tenant = Depends(get_current_tenant),
+    actor: TenantUser = Depends(get_current_user),
+) -> Tenant:
+    require_same_tenant(actor, tenant.id)
+    return tenant
+
+
 @router.get("/conversations", response_model=list[ConversationOut])
 def list_conversations(
-    limit: int | None = Query(default=None, ge=1, le=100),
-    tenant: Tenant = Depends(get_current_tenant),
+    limit: Annotated[int | None, Query(ge=1, le=100)] = None,
+    tenant: Tenant = Depends(_inbox_tenant),
     db: Session = Depends(get_db),
 ):
     try:
@@ -239,7 +248,7 @@ def list_conversations(
             last_message_item = (
                 db.execute(
                     select(Message)
-                    .where(Message.conversation_id == conversation.id)
+                    .where(Message.conversation_id == conversation.id, Message.tenant_id == tenant.id)
                     .order_by(desc(Message.created_at), desc(Message.id))
                     .limit(1)
                 )
@@ -263,24 +272,18 @@ def list_conversations(
                 break
 
         return response
-    except Exception as exc:
-        logger.exception(
-            "[CONVERSATIONS LIST ERROR] tenant_id=%s error_type=%s error_message=%s",
-            getattr(tenant, "id", None),
-            type(exc).__name__,
-            str(exc),
-        )
-        return []
+    except DBAPIError as exc:
+        logger.error("event=inbox_read_failed kind=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Consulta temporariamente indisponível") from None
 
 
 @router.get("/messages/{phone}", response_model=list[MessageOut])
 def get_messages(
     phone: str,
-    tenant: Tenant = Depends(get_current_tenant),
+    tenant: Tenant = Depends(_inbox_tenant),
     db: Session = Depends(get_db),
 ):
     sanitized_phone = normalize_phone(phone)
-    print("PHONE_NORMALIZED:", sanitized_phone)
     conversation = db.execute(
         select(Conversation)
         .options(load_only(Conversation.id))
@@ -293,7 +296,7 @@ def get_messages(
     items = (
         db.execute(
             select(Message)
-            .where(Message.conversation_id == conversation.id)
+            .where(Message.conversation_id == conversation.id, Message.tenant_id == tenant.id)
             .order_by(Message.created_at.asc(), Message.id.asc())
         )
         .scalars()
@@ -307,13 +310,18 @@ def get_messages(
 @router.get("/messages/conversation/{conversation_id}", response_model=List[MessageOut])
 def get_messages_by_conversation(
     conversation_id: UUID,
-    tenant: Tenant = Depends(get_current_tenant),
+    tenant: Tenant = Depends(_inbox_tenant),
     db: Session = Depends(get_db),
 ):
     messages = (
         db.query(Message)
-        .filter(Message.conversation_id == conversation_id)
-        .order_by(Message.created_at.asc())
+        .join(Conversation, Message.conversation_id == Conversation.id)
+        .filter(
+            Message.conversation_id == conversation_id,
+            Message.tenant_id == tenant.id,
+            Conversation.tenant_id == tenant.id,
+        )
+        .order_by(Message.created_at.asc(), Message.id.asc())
         .all()
     )
     return messages
@@ -321,7 +329,7 @@ def get_messages_by_conversation(
 @router.get("/messages/by-contact/{contact_id}", response_model=list[MessageOut])
 def get_messages_by_contact(
     contact_id: UUID,
-    tenant: Tenant = Depends(get_current_tenant),
+    tenant: Tenant = Depends(_inbox_tenant),
     db: Session = Depends(get_db),
 ):
     conversation = db.execute(
@@ -336,7 +344,7 @@ def get_messages_by_contact(
     items = (
         db.execute(
             select(Message)
-            .where(Message.conversation_id == conversation.id)
+            .where(Message.conversation_id == conversation.id, Message.tenant_id == tenant.id)
             .order_by(Message.created_at.asc(), Message.id.asc())
         )
         .scalars()
@@ -348,7 +356,7 @@ def get_messages_by_contact(
 @router.get("/logs", response_model=list[ConversationLogOut])
 def get_conversation_logs(
     conversation_id: UUID,
-    tenant: Tenant = Depends(get_current_tenant),
+    tenant: Tenant = Depends(_inbox_tenant),
     db: Session = Depends(get_db),
 ):
     logs = (
