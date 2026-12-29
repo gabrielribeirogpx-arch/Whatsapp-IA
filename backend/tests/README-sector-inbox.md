@@ -138,3 +138,27 @@ sincronização e aprovação locais na conta vinculada. A prévia não envia ne
 comprova a aprovação em tempo real. Não há uso de dados de contato como
 consentimento presumido. A validação institucional do texto, do registro de
 aceite, da retenção e do catálogo externo continua pendente.
+
+### Pesquisa de satisfação por protocolo
+
+A revisão aditiva `20270102_sector_survey` depende de `20270101_sector_permission`.
+Com a captura direta habilitada, use `AUTORIZO PESQUISA` antes do encerramento
+pelo responsável. A pesquisa é registrada na transação do encerramento se
+houver uma janela aberta e a autorização específica vigente. O Inbox
+mostra uma prévia, sem disparar convite e sem devolver a conversa ao bot.
+
+Pelo ingresso autenticado, envie `CSAT <protocolo> 5` e `NPS <protocolo> 10`
+do mesmo contato e linha após o encerramento. O identificador é o UUID do
+atendimento. A primeira nota válida de cada escala é definitiva. A autorização
+deve ser a mesma da abertura da pesquisa. Comandos reconhecidos ficam no recibo
+cifrado, inclusive em caso de nota inválida, sem alimentar o bot.
+A resolução de tempo do provedor é de segundos. Uma resposta anterior à
+marca de encerramento, inclusive no mesmo segundo truncado, pode ser recusada.
+
+Na triagem, um gestor vinculado escolhe o setor e até 366 dias de encerramentos
+em Brasília. Confira notas 5 e 2 no CSAT (50%) e 10 e 4 no NPS (0), com duas
+respostas por métrica. Depois de `CANCELAR PESQUISA` pelo segundo contato,
+repita a consulta. As métricas devem considerar apenas o primeiro protocolo.
+A revogação exclui a participação dos indicadores sem excluir o registro.
+O prazo de retenção, o convite institucional e a política de divulgação de
+amostras pequenas ainda exigem definição antes da habilitação.

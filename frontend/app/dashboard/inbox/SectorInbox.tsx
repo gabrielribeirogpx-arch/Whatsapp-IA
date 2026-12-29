@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { SectorCalendar, type Hours } from "./SectorCalendar";
 import { ContactPolicy, type Policy } from "./ContactPolicy";
+import { SurveyReport } from "./SurveyReport";
 import { SectorReply } from "./SectorReply";
 import { apiFetch, getMessagesByConversation, listWorkspaceUsers } from "@/lib/api";
 import type { Message, WorkspaceUser } from "@/lib/types";
@@ -99,7 +100,17 @@ export default function SectorInbox() {
     const ticket = "protocol" in item ? item as Ticket : undefined;
     const body = { kind, operation_id: crypto.randomUUID(), revision: ticket?.revision ?? 0,
       protocol: ticket?.protocol, sector_id: fields?.get("sector"), reason: fields?.get("reason") };
-    void refresh(() => request("conversations/" + item.id + "/actions", body), kind === "claim" ? ticket : undefined);
+    void refresh(async () => {
+      await request("conversations/" + item.id + "/actions", body);
+      if (kind !== "close" || !ticket) return;
+      try {
+        const result = await request<{ preview: string | null }>("tickets/" + ticket.protocol + "/survey");
+        setNotice(result.preview ? "Protocolo encerrado. Prévia sem envio · " + result.preview
+          : "Protocolo encerrado. Pesquisa indisponível.");
+      } catch {
+        setNotice("Protocolo encerrado. Não foi possível consultar a pesquisa.");
+      }
+    }, kind === "claim" ? ticket : undefined);
   }
   const name = (id: string) => board?.sectors.find(s => s.id === id)?.name;
   const destinations = (skip?: string) => (
@@ -166,6 +177,7 @@ export default function SectorInbox() {
             </select>
             <button className={button}>Salvar vínculos</button>
           </form>}
+          {board.teams[editing]?.includes(board.agent) && <SurveyReport key={editing} sector={editing} />}
           {editing && <SectorCalendar key={editing + "/" + (board.calendars[editing]?.revision ?? 0)}
             value={board.calendars[editing]} save={hours => {
               void refresh(async () => {

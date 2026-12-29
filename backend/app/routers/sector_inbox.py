@@ -1,5 +1,5 @@
 """Pilot for human support queues. No delivery or background jobs."""
-from datetime import datetime
+from datetime import date, datetime
 import os
 from typing import Literal
 from uuid import UUID, uuid4
@@ -15,7 +15,7 @@ from app.models import Conversation, Tenant, TenantUser
 from app.models.inbox_sector import Membership, Movement, Sector, Ticket, now
 from app.routers.account import get_current_user
 from app.security.workspace_rbac import WorkspacePermission, require_permission, require_same_tenant
-from app.services import dispatch_authority, sector_calendar, sector_policy
+from app.services import dispatch_authority, sector_calendar, sector_policy, sector_survey
 from app.services.tenant_service import get_current_tenant
 
 router = APIRouter(prefix="/inbox", tags=["inbox"])
@@ -252,6 +252,28 @@ def policy(protocol: UUID, actor: TenantUser = Depends(operator), db: Session = 
     return sector_policy.describe(db, actor.tenant_id, phone)
 
 
+@router.get("/sectors/{sector_id}/satisfaction")
+def satisfaction(sector_id: UUID, start: date, end: date, actor: TenantUser = Depends(operator),
+                 db: Session = Depends(get_db)):
+    require_permission(actor, WorkspacePermission.MANAGE_USERS)
+    require_member(db, actor.tenant_id, actor.id, sector_id)
+    if not (0 <= (end - start).days < 366) or end == date.max or start.year < 1970:
+        raise HTTPException(422, "Informe até 366 dias em ordem cronológica")
+    return sector_survey.report(db, actor.tenant_id, sector_id, start, end)
+
+
+@router.get("/tickets/{protocol}/survey")
+def survey_preview(protocol: UUID, actor: TenantUser = Depends(operator), db: Session = Depends(get_db)):
+    row = db.execute(select(Ticket, Conversation.phone_number)
+                     .join(Conversation, Conversation.id == Ticket.conversation_id)
+                     .where(Conversation.tenant_id == actor.tenant_id, Ticket.tenant_id == actor.tenant_id,
+                            Ticket.protocol == protocol, Ticket.closed_at.is_not(None),
+                            Ticket.sector_id.in_(member_sectors(actor)))).first()
+    if not row:
+        raise HTTPException(404, "Protocolo encerrado indisponível")
+    return {"preview": sector_survey.preview(db, row[0], row[1])}
+
+
 @router.get("/tickets/{protocol}/history")
 def history(protocol: UUID, actor: TenantUser = Depends(operator), db: Session = Depends(get_db)):
     events = db.scalars(select(Movement).join(Ticket, Movement.protocol == Ticket.protocol).where(
@@ -336,6 +358,7 @@ def move_ticket(conversation_id: UUID, body: Action, actor: TenantUser = Depends
                 ticket.queued_at = now()
             else:
                 ticket.closed_at = now()
+                sector_survey.close(db, ticket, c.phone_number)
         ticket.revision += 1
     # Never return to the bot implicitly. The existing dispatch_epoch trigger
     # invalidates stale outbound operations when mode or ownership changes.
