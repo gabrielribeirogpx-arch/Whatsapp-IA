@@ -129,8 +129,8 @@ def template_preview(db, params):
     if len(candidates) != 1:
         return None
     item = candidates[0]
-    if (item.category.lower() != "utility" or not (item.external_template_id or "").strip()
-            or (item.external_status or "approved").lower() != "approved"
+    if ((item.category or "").lower() != "utility" or not (item.external_template_id or "").strip()
+            or (item.external_status or "").lower() != "approved"
             or item.buttons_json or item.header_json or item.variables_json or "{{" in item.body_text):
         return None
     return {"name": item.name, "language": {"code": item.language}, "components": []}
