@@ -126,3 +126,78 @@ def test_pilot_requires_dispatch_protection(pilot, monkeypatch):
     monkeypatch.setenv("WAZZA_SECTOR_INBOX", "1")
     monkeypatch.setenv("WAZZA_SEND_RECEIPTS", "0")
     pilot.call(1, code=503)
+
+
+def test_team_change_releases_to_human_queue_and_preserves_receipts(pilot):
+    p = pilot
+    ticket = p.move(0, "open", sector_id=p.a)
+    claimed = p.move(1, "claim", ticket)
+    endpoint = BOARD + "/" + p.a + "/members"
+    team = {"expected": p.call(0)["teams"][p.a], "agents": [str(p.users[2].id)]}
+    assert not p.call(1)["teams"]
+    p.call(1, endpoint, team, 403, method="PUT")
+    p.call(4, endpoint, team, 404, method="PUT")
+    for invalid in ([], [str(p.users[4].id)], [str(p.users[5].id)], [str(p.users[6].id)]):
+        p.call(0, endpoint, dict(team, agents=invalid), 422, method="PUT")
+    assert p.call(0, endpoint, team, method="PUT") == {"released": 1}
+    p.call(0, endpoint, team, 409, method="PUT")
+    assert not p.call(1)["tickets"]
+    assert not p.call(1, f"/api/messages/conversation/{p.cid}")
+    p.move(1, "close", claimed, 404)
+    next_ticket = p.call(2)["tickets"][0]
+    assert next_ticket["protocol"] == ticket["protocol"] and next_ticket["owner"] is None
+    assert next_ticket["revision"] == claimed["revision"] + 1
+    history = p.call(2, "/api/inbox/tickets/" + ticket["protocol"] + "/history")
+    assert "revogação" in history[-1]["reason"]
+    assert history[-1]["actor"] == str(p.users[0].id)
+    p.move(2, "claim", next_ticket)
+    with Session(p.engine) as db:
+        c = db.get(Conversation, p.cid)
+        assert c.mode == "human" and c.assigned_user_id == p.users[2].id
+
+
+def test_old_screen_cannot_reply_after_round_trip(pilot):
+    p = pilot
+    ticket = p.move(0, "open", sector_id=p.a)
+    first = p.move(1, "claim", ticket)
+    moved = p.move(1, "transfer", first, sector_id=p.b, reason="Encaminhar")
+    other = p.move(3, "claim", moved)
+    back = p.move(3, "transfer", other, sector_id=p.a, reason="Devolver")
+    current = p.move(1, "claim", back)
+    path = f"/api/inbox/conversations/{p.cid}/outbound/{uuid4()}?protocol={ticket['protocol']}&revision="
+    p.call(1, path + str(first["revision"]), code=409)
+    p.call(2, path + str(current["revision"]), code=403)
+    p.call(4, path + str(current["revision"]), code=404)
+    with Session(p.engine) as db:
+        c = db.get(Conversation, p.cid)
+        from app.routers import sector_inbox
+        from fastapi import HTTPException
+        with pytest.raises(HTTPException) as error:
+            sector_inbox.check_sender(db, p.users[1], c, None, None)
+        assert error.value.status_code == 409
+        sector_inbox.check_sender(db, p.users[1], c, db.query(Ticket).one().protocol, current["revision"])
+
+
+@pytest.mark.parametrize("status", ["queued", b"started", b"scheduled", "deferred"])
+def test_receipt_observation_never_enqueues(monkeypatch, status):
+    from app.services import inbox_intent
+
+    actor = uuid4()
+    row = SimpleNamespace(state="unknown", delivery_state=None, history_hold_reason=None,
+                          mode="human", epoch=4, dispatch_epoch=4, assigned_user_id=actor)
+    reads = []
+    monkeypatch.setattr(inbox_intent, "origin", lambda *args: row)
+    redis = SimpleNamespace(hget=lambda key, field: reads.append(field) or status)
+    monkeypatch.setattr(inbox_intent.queue, "get_queue", lambda **kw: SimpleNamespace(connection=redis))
+    ids = (None, uuid4(), uuid4(), actor, uuid4())
+    assert inbox_intent.inspect_state(*ids) == "reconciling"
+    assert not reads
+    row.state = "ready"
+    assert inbox_intent.inspect_state(*ids) == "queued"
+    assert reads == ["status"]
+    row.dispatch_epoch = 5
+    assert inbox_intent.inspect_state(*ids) == "superseded"
+    row.state = "accepted"
+    row.delivery_state = "delivered"
+    assert inbox_intent.inspect_state(*ids) == "delivered"
+    assert reads == ["status"]

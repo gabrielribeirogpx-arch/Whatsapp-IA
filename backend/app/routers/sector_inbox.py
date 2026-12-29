@@ -6,7 +6,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import and_, exists, select
+from sqlalchemy import and_, delete, exists, select
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
@@ -67,20 +67,37 @@ def visible(actor, conversation_id):
     return linked
 
 
-def check_sender(db, actor, conversation):
+def require_member(db, tenant, user, sector):
+    member = db.scalar(select(Membership.user_id).join(TenantUser, TenantUser.id == Membership.user_id).where(
+        Membership.tenant_id == tenant, Membership.sector_id == sector, Membership.user_id == user,
+        TenantUser.tenant_id == tenant, TenantUser.status == "active", TenantUser.role.in_(AGENTS),
+    ).with_for_update(read=True))
+    if not member:
+        raise HTTPException(403, "Vínculo de atendimento indisponível")
+
+
+def check_sender(db, actor, conversation, protocol, revision):
     if not enabled():
         return
-    sector = db.scalar(select(Ticket.sector_id).where(
-        active(actor.tenant_id, conversation.id), Ticket.sector_id.in_(member_sectors(actor))))
-    if (not sector or actor.status != "active" or actor.role not in AGENTS
+    ticket = db.scalar(select(Ticket).where(active(actor.tenant_id, conversation.id)))
+    if (not ticket or actor.status != "active" or actor.role not in AGENTS
             or conversation.mode != "human" or conversation.assigned_user_id != actor.id):
         raise HTTPException(403, "Assuma o atendimento na sua fila")
+    require_member(db, actor.tenant_id, actor.id, ticket.sector_id)
+    if not protocol or ticket.protocol != protocol or ticket.revision != revision:
+        raise HTTPException(409, "Atualize o protocolo e a revisão antes de responder")
 
 
 class SectorIn(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1, max_length=80)
     agents: list[UUID] = Field(min_length=1, max_length=100)
+
+
+class Team(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected: set[UUID] = Field(min_length=1, max_length=100)
+    agents: set[UUID] = Field(min_length=1, max_length=100)
 
 
 class Action(BaseModel):
@@ -106,16 +123,67 @@ def commit(db):
         raise
 
 
-@router.post("/sectors", status_code=201)
-def create_sector(body: SectorIn, actor: TenantUser = Depends(operator), db: Session = Depends(get_db)):
-    require_permission(actor, WorkspacePermission.MANAGE_USERS)
-    agents = set(body.agents)
+def validate_team(db, actor, agents):
     eligible = db.scalars(select(TenantUser.id).where(
         TenantUser.tenant_id == actor.tenant_id, TenantUser.id.in_(agents),
         TenantUser.status == "active", TenantUser.role.in_(AGENTS),
     ).with_for_update(read=True)).all()
     if set(eligible) != agents:
         raise HTTPException(422, "Equipe inválida")
+
+
+@router.put("/sectors/{sector_id}/members")
+def update_team(sector_id: UUID, body: Team, actor: TenantUser = Depends(operator),
+                db: Session = Depends(get_db)):
+    require_permission(actor, WorkspacePermission.MANAGE_USERS)
+    tenant = actor.tenant_id
+    sector = db.scalar(select(Sector.id).where(Sector.id == sector_id, Sector.tenant_id == tenant)
+                       .with_for_update(key_share=True))
+    if not sector:
+        raise HTTPException(404, "Setor não encontrado")
+    scope = (Membership.tenant_id == tenant, Membership.sector_id == sector)
+    current = set(db.scalars(select(Membership.user_id).where(*scope)))
+    if current != body.expected:
+        raise HTTPException(409, "Equipe alterada. Atualize antes de salvar.")
+    validate_team(db, actor, body.agents)
+    removed = current - body.agents
+    released = 0
+    if removed:
+        # Lock unclaimed conversations too. A concurrent claim must either become
+        # visible to this transaction or observe the revoked membership.
+        rows = db.scalars(select(Conversation).join(Ticket, Ticket.conversation_id == Conversation.id)
+                          .where(Conversation.tenant_id == tenant, Ticket.tenant_id == tenant,
+                                 Ticket.sector_id == sector, Ticket.closed_at.is_(None))
+                          .order_by(Conversation.id).with_for_update(of=Conversation)).all()
+        db.execute(delete(Membership).where(*scope, Membership.user_id.in_(removed)))
+        for c in rows:
+            if c.assigned_user_id not in removed:
+                continue
+            ticket = db.scalar(select(Ticket).where(active(tenant, c.id), Ticket.sector_id == sector).execution_options(autoflush=False))
+            if not ticket:
+                continue
+            if c.mode != "human":
+                raise HTTPException(409, "Atendimento fora do modo humano")
+            c.assigned_user_id = c.assigned_user_name = None
+            c.updated_at = datetime.utcnow()
+            ticket.revision += 1
+            ticket.queued_at = now()
+            # This is a transfer back to the same human queue, recorded by the manager.
+            db.add(Movement(tenant_id=tenant, protocol=ticket.protocol, operation_id=uuid4(),
+                            revision=ticket.revision, sector_id=sector, actor_id=actor.id,
+                            kind="transfer", reason="Devolvido à fila por revogação de vínculo"))
+            released += 1
+    db.add_all(Membership(tenant_id=tenant, sector_id=sector, user_id=uid)
+               for uid in body.agents - current)
+    commit(db)
+    return {"released": released}
+
+
+@router.post("/sectors", status_code=201)
+def create_sector(body: SectorIn, actor: TenantUser = Depends(operator), db: Session = Depends(get_db)):
+    require_permission(actor, WorkspacePermission.MANAGE_USERS)
+    agents = set(body.agents)
+    validate_team(db, actor, agents)
     key = uuid4()
     db.add(Sector(id=key, name=body.name, tenant_id=actor.tenant_id))
     try:
@@ -137,13 +205,16 @@ def board(actor: TenantUser = Depends(operator), db: Session = Depends(get_db)):
                              Ticket.closed_at.is_(None), Ticket.sector_id.in_(member_sectors(actor)))
                       .order_by(Ticket.queued_at, Ticket.protocol))
     waiting = []
+    teams = {}
     if actor.role in MANAGERS:
+        for link in db.scalars(select(Membership).where(Membership.tenant_id == tenant)):
+            teams.setdefault(link.sector_id, []).append(link.user_id)
         waiting = db.scalars(select(Conversation).where(
             Conversation.tenant_id == tenant, Conversation.assigned_user_id.is_(None),
             ~exists().where(active(tenant, Conversation.id)),
         ).order_by(Conversation.updated_at, Conversation.id).limit(100)).all()
     return {
-        "agent": actor.id, "manage": actor.role in MANAGERS,
+        "teams": teams, "agent": actor.id, "manage": actor.role in MANAGERS,
         "sectors": [{"id": s.id, "name": s.name} for s in sectors],
         "triage": [{"id": c.id, "name": c.name or c.phone_number} for c in waiting],
         "tickets": [{"id": c.id, "name": c.name or c.phone_number, "sector": t.sector_id,
@@ -218,6 +289,7 @@ def move_ticket(conversation_id: UUID, body: Action, actor: TenantUser = Depends
         if (not ticket or ticket.protocol != body.protocol
                 or ticket.sector_id not in db.scalars(member_sectors(actor)).all()):
             raise HTTPException(404, "Atendimento não encontrado")
+        require_member(db, tenant, actor.id, ticket.sector_id)
         if ticket.revision != body.revision or c.mode != "human":
             raise HTTPException(409, "Atendimento alterado. Atualize a fila.")
         if body.kind == "claim":
