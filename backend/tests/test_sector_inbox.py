@@ -201,3 +201,53 @@ def test_receipt_observation_never_enqueues(monkeypatch, status):
     row.delivery_state = "delivered"
     assert inbox_intent.inspect_state(*ids) == "delivered"
     assert reads == ["status"]
+
+
+def test_calendar_scope_holiday_and_fifo_without_dispatch(pilot, monkeypatch):
+    from datetime import datetime, timezone
+    from app.routers import sector_inbox
+
+    p = pilot
+    # Friday evening UTC, Friday after closing in Brasilia. Monday is a holiday.
+    monkeypatch.setattr(sector_inbox, "now", lambda: datetime(2026, 9, 4, 22, tzinfo=timezone.utc))
+    url = BOARD + "/" + p.a + "/calendar"
+    body = dict(revision=0, weekdays=[0, 1, 2, 3, 4], start="09:00", end="17:00",
+                holidays=["2026-09-07"], minutes=20, away="Voltamos no próximo dia útil.")
+    p.call(1, url, body, 403, method="PUT")
+    p.call(4, url, body, 404, method="PUT")
+    for invalid in (dict(start="17:00"), dict(weekdays=[7]), dict(holidays=["2026-02-30"]), dict(minutes=0)):
+        p.call(0, url, {**body, **invalid}, 422, method="PUT")
+    assert p.call(0, url, body, method="PUT") == {"revision": 1}
+    p.call(0, url, body, 409, method="PUT")
+    assert p.call(4)["calendars"] == p.call(1)["calendars"] == {}
+    assert p.call(0)["calendars"][p.a]["revision"] == 1
+    first = p.move(0, "open", sector_id=p.a)
+    second = uuid4()
+    with Session(p.engine) as db:
+        db.add(Conversation(tenant_id=p.users[0].tenant_id, id=second, phone_number="5511999991001"))
+        db.commit()
+    p.call(0, f"/api/inbox/conversations/{second}/actions",
+           dict(kind="open", sector_id=p.a, revision=0, operation_id=str(uuid4())))
+    a, b = p.call(2)["tickets"]
+    assert a["outside"] and a["position"] == 1 and b["position"] == 2
+    assert a["protocol"] == first["protocol"] and a["protocol"] in a["preview"]
+    assert a["estimate"] == "2026-09-08T09:00:00-03:00"
+    assert b["estimate"] == "2026-09-08T09:20:00-03:00"
+    p.move(1, "claim", first)
+    a, b = p.call(2)["tickets"]
+    assert a["position"] is None and "preview" not in a and b["position"] == 1
+    with Session(p.engine) as db:
+        assert db.query(Message).filter(Message.from_me.is_(True)).count() == 0
+
+
+def test_sector_calendar_boundary_and_carry():
+    from datetime import datetime, timezone
+    from app.services.sector_calendar import Calendar, next_slot
+
+    schedule = Calendar(revision=0, weekdays=[0, 1, 2, 3, 4], start="09:00", end="17:00",
+                        holidays=[], minutes=20, away="Fechado")
+    instant = datetime(2026, 9, 4, 19, 50, tzinfo=timezone.utc)
+    assert next_slot(schedule, instant, 0) == instant
+    assert next_slot(schedule, instant, 10).isoformat() == "2026-09-07T09:00:00-03:00"
+    assert next_slot(schedule, instant, 20).isoformat() == "2026-09-07T09:10:00-03:00"
+    assert next_slot(schedule, instant.replace(hour=20, minute=0), 0).isoformat() == "2026-09-07T09:00:00-03:00"

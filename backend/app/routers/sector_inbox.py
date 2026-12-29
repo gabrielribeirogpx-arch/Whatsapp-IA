@@ -15,7 +15,7 @@ from app.models import Conversation, Tenant, TenantUser
 from app.models.inbox_sector import Membership, Movement, Sector, Ticket, now
 from app.routers.account import get_current_user
 from app.security.workspace_rbac import WorkspacePermission, require_permission, require_same_tenant
-from app.services import dispatch_authority
+from app.services import dispatch_authority, sector_calendar
 from app.services.tenant_service import get_current_tenant
 
 router = APIRouter(prefix="/inbox", tags=["inbox"])
@@ -196,10 +196,25 @@ def create_sector(body: SectorIn, actor: TenantUser = Depends(operator), db: Ses
     return {"id": key}
 
 
+@router.put("/sectors/{sector_id}/calendar")
+def calendar(sector_id: UUID, body: sector_calendar.Calendar, actor: TenantUser = Depends(operator),
+             db: Session = Depends(get_db)):
+    require_permission(actor, WorkspacePermission.MANAGE_USERS)
+    sector = db.scalar(select(Sector).where(Sector.id == sector_id, Sector.tenant_id == actor.tenant_id)
+                       .with_for_update())
+    if not sector:
+        raise HTTPException(404, "Setor não encontrado")
+    if (sector.service_calendar or {}).get("revision", 0) != body.revision:
+        raise HTTPException(409, "Expediente alterado. Atualize a fila.")
+    sector.service_calendar = {**body.model_dump(mode="json"), "revision": body.revision + 1}
+    commit(db)
+    return {"revision": body.revision + 1}
+
+
 @router.get("/sectors")
 def board(actor: TenantUser = Depends(operator), db: Session = Depends(get_db)):
     tenant = actor.tenant_id
-    sectors = db.scalars(select(Sector).where(Sector.tenant_id == tenant).order_by(Sector.name))
+    sectors = db.scalars(select(Sector).where(Sector.tenant_id == tenant).order_by(Sector.name)).all()
     rows = db.execute(select(Ticket, Conversation).join(Conversation, Conversation.id == Ticket.conversation_id)
                       .where(Conversation.tenant_id == tenant, Ticket.tenant_id == tenant,
                              Ticket.closed_at.is_(None), Ticket.sector_id.in_(member_sectors(actor)))
@@ -213,13 +228,16 @@ def board(actor: TenantUser = Depends(operator), db: Session = Depends(get_db)):
             Conversation.tenant_id == tenant, Conversation.assigned_user_id.is_(None),
             ~exists().where(active(tenant, Conversation.id)),
         ).order_by(Conversation.updated_at, Conversation.id).limit(100)).all()
+    tickets = [{"id": c.id, "name": c.name or c.phone_number, "sector": t.sector_id,
+                     "protocol": t.protocol, "revision": t.revision, "owner": c.assigned_user_id,
+                     "queued_at": t.queued_at} for t, c in rows]
+    sector_calendar.annotate(tickets, sectors, now())
     return {
+        "calendars": {s.id: s.service_calendar for s in sectors if s.service_calendar} if actor.role in MANAGERS else {},
         "teams": teams, "agent": actor.id, "manage": actor.role in MANAGERS,
         "sectors": [{"id": s.id, "name": s.name} for s in sectors],
         "triage": [{"id": c.id, "name": c.name or c.phone_number} for c in waiting],
-        "tickets": [{"id": c.id, "name": c.name or c.phone_number, "sector": t.sector_id,
-                     "protocol": t.protocol, "revision": t.revision, "owner": c.assigned_user_id,
-                     "queued_at": t.queued_at} for t, c in rows],
+        "tickets": tickets,
     }
 
 
