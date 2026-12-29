@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session, load_only, selectinload
 from app.database import get_db
 from app.db.session import SessionLocal
 from app.routers.account import get_current_user
-from app.routers import sector_inbox
+from app.routers import institutional, sector_inbox
 from app.security.workspace_rbac import require_same_tenant
 from app.models import Contact, ContactEvent, Conversation, ConversationLog, Message, Tenant, TenantUser
 from app.schemas.chat import (
@@ -57,6 +57,7 @@ from app.services.queue import enqueue_send_message
 
 router = APIRouter(tags=["chat"])
 router.include_router(sector_inbox.router)
+router.include_router(institutional.router)
 logger = logging.getLogger(__name__)
 
 

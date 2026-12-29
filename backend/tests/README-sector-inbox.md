@@ -162,3 +162,32 @@ repita a consulta. As métricas devem considerar apenas o primeiro protocolo.
 A revogação exclui a participação dos indicadores sem excluir o registro.
 O prazo de retenção, o convite institucional e a política de divulgação de
 amostras pequenas ainda exigem definição antes da habilitação.
+
+### Orientação institucional assistida
+
+No piloto setorial, use a revisão 20270103_inbox_guidance após a de pesquisas.
+Gestores com permissão de configurações administram a base e a curadoria.
+As rotas /api/knowledge também passam a exigir essa permissão e sessão da
+mesma empresa. Verifique integrações de upload e reindexação antes de liberar.
+
+1. Abra a curadoria do Inbox e escolha um trecho de uma fonte pronta.
+2. Cadastre a pergunta pública “Qual o horário de atendimento presencial?”
+   e, se a fonte contiver a frase, selecione “O atendimento presencial
+   funciona das 8h às 17h.” Confira a validade e publique após a revisão.
+3. Assuma o protocolo, escolha a pergunta e confira o trecho, título, número,
+   versão e validade. A sugestão não alimenta o campo de envio.
+4. Retire a versão ou reindexe a fonte. A consulta seguinte deve se abster.
+   Revise uma nova versão antes de reutilizar o conteúdo.
+
+É uma modalidade extrativa do RAG textual. Só perguntas aprovadas com
+correspondência normalizada podem obter resposta. Não há modelo generativo
+ou busca livre neste caminho. As fontes ficam disponíveis para consulta
+apenas mediante publicação explícita da pergunta e citação. Não habilita
+outros consumidores automáticos do RAG. A curadoria valida a adequação
+editorial e a ausência de dados pessoais. A detecção de termos é complementar.
+Autor e revisor podem coincidir. A tela limita listas aos últimos 100 registros
+e a trilha aos últimos 30 eventos consultáveis. A trilha guarda a impressão
+da pergunta, não o texto livre. O corpus citado e os protocolos ainda exigem
+política de retenção. A assistência só opera dentro do atendimento humano.
+Casos individuais exigem autenticação pelo canal institucional e continuam
+com o responsável, que pode transferi-los pela ação existente.
