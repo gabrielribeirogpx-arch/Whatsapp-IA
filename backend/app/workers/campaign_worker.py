@@ -6,7 +6,6 @@ import random
 import time
 from datetime import datetime
 
-from redis import Redis
 from rq import Retry
 from sqlalchemy import func, select
 
@@ -14,6 +13,7 @@ from app.db.session import SessionLocal
 from app.models.whatsapp_campaign import WhatsAppCampaign, WhatsAppCampaignRecipient
 from app.models.contact import Contact
 from app.services.queue import get_queue
+from app.services.campaign_schedule import GENERATION, TASK
 from app.services.whatsapp_message_service import send_template_message
 from app.services.contact_event_service import register_contact_event
 
@@ -34,45 +34,49 @@ def _refresh_campaign_metrics(db, campaign: WhatsAppCampaign) -> None:
     logger.info("[CAMPAIGN METRICS UPDATE] campaign_id=%s total=%s sent=%s failed=%s", campaign.id, campaign.total_recipients, campaign.total_sent, campaign.total_failed)
 
 
-def process_campaign(campaign_id: str, tenant_id: str) -> None:
-    redis_conn = Redis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379/0"), decode_responses=True)
-    lock_key = f"campaign:lock:{campaign_id}"
-    if not redis_conn.set(lock_key, "1", ex=900, nx=True):
-        logger.warning("campaign already running campaign_id=%s", campaign_id)
-        return
-
-    try:
-        with SessionLocal() as db:
-            logger.info("[CAMPAIGN START] campaign_id=%s tenant_id=%s", campaign_id, tenant_id)
-            campaign = db.execute(select(WhatsAppCampaign).where(WhatsAppCampaign.id == campaign_id, WhatsAppCampaign.tenant_id == tenant_id)).scalars().first()
-            if not campaign:
-                return
-            if campaign.status == "cancelled":
-                return
-            campaign.status = "running"
-            campaign.started_at = campaign.started_at or datetime.utcnow()
-            pending = db.execute(
-                select(WhatsAppCampaignRecipient).where(WhatsAppCampaignRecipient.campaign_id == campaign.id, WhatsAppCampaignRecipient.status == "pending").limit(CHUNK_SIZE)
-            ).scalars().all()
-            queue = get_queue("normal")
-            for rec in pending:
-                rec.status = "queued"
-                logger.info("[CAMPAIGN ENQUEUE] campaign_id=%s recipient_id=%s phone=%s", campaign.id, rec.id, rec.phone)
-                queue.enqueue("app.workers.campaign_worker.process_campaign_recipient", str(rec.id), retry=Retry(max=3, interval=[5, 20, 60]), job_timeout=120)
-            _refresh_campaign_metrics(db, campaign)
-            db.commit()
-    finally:
-        redis_conn.delete(lock_key)
-
-
-def process_campaign_recipient(recipient_id: str) -> None:
+def process_campaign(campaign_id: str, tenant_id: str, generation: str | None = None) -> None:
     with SessionLocal() as db:
-        recipient = db.execute(select(WhatsAppCampaignRecipient).where(WhatsAppCampaignRecipient.id == recipient_id)).scalars().first()
-        if not recipient:
+        campaign = db.scalar(select(WhatsAppCampaign).where(
+            WhatsAppCampaign.id == campaign_id, WhatsAppCampaign.tenant_id == tenant_id
+        ).with_for_update())
+        if (not campaign or campaign.status not in {"scheduled", "running"}
+                or (campaign.metadata_json or {}).get(GENERATION) != generation
+                or (campaign.scheduled_at and campaign.scheduled_at > datetime.utcnow())):
             return
-        campaign = db.execute(select(WhatsAppCampaign).where(WhatsAppCampaign.id == recipient.campaign_id)).scalars().first()
-        if not campaign or campaign.status in {"paused", "cancelled"}:
+        campaign.status = "running"
+        campaign.started_at = campaign.started_at or datetime.utcnow()
+        pending = db.scalars(select(WhatsAppCampaignRecipient).where(
+            WhatsAppCampaignRecipient.campaign_id == campaign.id,
+            WhatsAppCampaignRecipient.status == "pending",
+            WhatsAppCampaignRecipient.provider_message_id.is_(None),
+        ).order_by(WhatsAppCampaignRecipient.id).limit(CHUNK_SIZE + 1)).all()
+        queue = get_queue("normal", timeout=3)
+        for rec in pending[:CHUNK_SIZE]:
+            rec.status = "queued"
+            queue.enqueue("app.workers.campaign_worker.process_campaign_recipient",
+                          str(rec.id), generation, retry=Retry(max=3, interval=[5, 20, 60]), job_timeout=120)
+        if len(pending) > CHUNK_SIZE:
+            queue.enqueue(TASK, campaign_id, tenant_id, generation, job_timeout=600)
+        _refresh_campaign_metrics(db, campaign)
+        db.commit()
+
+
+def process_campaign_recipient(recipient_id: str, generation: str | None = None) -> None:
+    with SessionLocal() as db:
+        campaign = db.scalar(select(WhatsAppCampaign).where(
+            WhatsAppCampaign.id == select(WhatsAppCampaignRecipient.campaign_id).where(
+                WhatsAppCampaignRecipient.id == recipient_id).scalar_subquery()
+        ).with_for_update())
+        if (not campaign or campaign.status != "running"
+                or (campaign.metadata_json or {}).get(GENERATION) != generation):
             return
+        recipient = db.scalar(select(WhatsAppCampaignRecipient).where(
+            WhatsAppCampaignRecipient.id == recipient_id,
+            WhatsAppCampaignRecipient.campaign_id == campaign.id,
+        ).with_for_update())
+        if not recipient or recipient.status != "queued" or recipient.provider_message_id:
+            return
+        claimed = False
         try:
             contact = db.execute(
                 select(Contact).where(
@@ -143,18 +147,6 @@ def process_campaign_recipient(recipient_id: str) -> None:
                 if not str(variables_resolved.get(required) or "").strip():
                     missing_variables.append(str(required))
 
-            logger.info(
-                "[CAMPAIGN VARIABLES RESOLVE START] campaign_id=%s recipient_id=%s phone=%s",
-                campaign.id,
-                recipient.id,
-                recipient.phone,
-            )
-            logger.info(
-                "[CAMPAIGN VARIABLES RESOLVED] campaign_id=%s recipient_id=%s variables=%s",
-                campaign.id,
-                recipient.id,
-                variables_resolved,
-            )
             if mapping_errors or missing_variables:
                 missing_label = missing_variables[0] if missing_variables else None
                 recipient.status = "failed_missing_variable"
@@ -170,19 +162,22 @@ def process_campaign_recipient(recipient_id: str) -> None:
                     recipient.id,
                     missing_variables,
                 )
+                db.flush()
                 _refresh_campaign_metrics(db, campaign)
                 db.commit()
                 return
 
-            logger.info("[CAMPAIGN RECIPIENT SEND] campaign_id=%s recipient_id=%s phone=%s", campaign.id, recipient.id, recipient.phone)
-            result = send_template_message(
-                db,
-                tenant_id=str(campaign.tenant_id),
-                provider_id=str(campaign.provider_id),
-                template_id=str(campaign.template_id),
-                to=recipient.phone,
-                variables=variables_resolved,
-            )
+            # Linearization point for cancel/pause. After this commit an interrupted
+            # attempt needs reconciliation, even when no provider id was returned.
+            recipient.status = "sending"
+            args = dict(tenant_id=str(campaign.tenant_id), provider_id=str(campaign.provider_id),
+                        template_id=str(campaign.template_id), to=recipient.phone,
+                        variables=variables_resolved, single_attempt=True)
+            db.commit()
+            claimed = True
+            result = send_template_message(db, **args)
+            if not result.get("provider_message_id"):
+                raise RuntimeError("missing confirmation")
             recipient.status = "sent"
             recipient.sent_at = result.get("sent_at")
             recipient.provider_message_id = result.get("provider_message_id")
@@ -197,12 +192,16 @@ def process_campaign_recipient(recipient_id: str) -> None:
                     metadata={"campaign_id": str(campaign.id), "campaign_name": campaign.name},
                     contact=contact,
                 )
-            logger.info("[CAMPAIGN RECIPIENT SENT] campaign_id=%s recipient_id=%s provider_message_id=%s", campaign.id, recipient.id, recipient.provider_message_id)
         except Exception as exc:
-            recipient.status = "failed"
-            recipient.failed_at = datetime.utcnow()
-            recipient.error_message = str(exc)[:1000]
-            logger.error("[CAMPAIGN RECIPIENT FAILED] campaign_id=%s recipient_id=%s error=%s", campaign.id, recipient.id, recipient.error_message)
-        _refresh_campaign_metrics(db, campaign)
-        time.sleep(random.uniform(MIN_DELAY_SECONDS, MAX_DELAY_SECONDS))
+            if not claimed:
+                raise
+            db.rollback()
+            recipient.status = "uncertain"
+            recipient.error_message = "Confirmação pendente de conciliação"
+            logger.warning("event=campaign_confirmation_pending kind=%s", type(exc).__name__)
+        db.flush()
+        db.refresh(campaign, with_for_update=True)
+        if campaign.status == "running":
+            _refresh_campaign_metrics(db, campaign)
         db.commit()
+        time.sleep(random.uniform(MIN_DELAY_SECONDS, MAX_DELAY_SECONDS))
