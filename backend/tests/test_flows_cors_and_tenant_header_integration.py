@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.testclient import TestClient
@@ -78,13 +80,16 @@ def test_required_cors_origins_are_kept_when_env_overrides_defaults(monkeypatch)
     assert parsed == [
         "https://custom.example.com",
         "https://app.wazzaapi.com.br",
-        "https://whatsapp-ia-nine.vercel.app",
         "https://api.wazzaapi.com.br",
     ]
 
 
 def test_missing_tenant_header_returns_403_on_sensitive_reads_and_writes():
-    client = TestClient(_build_test_app())
+    app = _build_test_app()
+    app.dependency_overrides[flows.get_current_user] = lambda: SimpleNamespace(
+        id="operator", tenant_id="tenant-1", role="owner"
+    )
+    client = TestClient(app)
 
     read_response = client.get("/api/flows")
     write_response = client.post("/api/flows", json={"name": "f", "nodes": [], "edges": []})
@@ -94,3 +99,22 @@ def test_missing_tenant_header_returns_403_on_sensitive_reads_and_writes():
 
     assert write_response.status_code == 403
     assert write_response.json() == {"detail": "X-Tenant-ID header is required"}
+
+
+def test_anonymous_access_is_denied_before_flow_reads_or_writes():
+    client = TestClient(_build_test_app())
+    assert client.get("/api/flows").status_code == 401
+    assert client.post("/api/flows", json={"name": "example"}).status_code == 401
+
+
+def test_preview_origin_requires_explicit_configuration(monkeypatch):
+    preview = "https://whatsapp-ia-nine.vercel.app"
+    monkeypatch.setenv("CORS_ORIGINS", "https://custom.example.com")
+    assert preview not in _parse_allowed_origins()
+    response = TestClient(_build_test_app()).options(
+        "/api/flows", headers={"Origin": preview, "Access-Control-Request-Method": "POST"}
+    )
+    assert response.status_code == 400
+    assert "access-control-allow-origin" not in response.headers
+    monkeypatch.setenv("CORS_ORIGINS", f"{preview},{preview}")
+    assert _parse_allowed_origins() == [preview, *REQUIRED_CORS_ORIGINS]
