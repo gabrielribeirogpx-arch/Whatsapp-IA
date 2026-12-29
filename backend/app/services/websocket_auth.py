@@ -6,7 +6,7 @@ from fastapi import WebSocketException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import TenantUser, UserSession
+from app.models import Tenant, TenantUser, UserSession
 from app.routers.account import _decode_token
 from app.services.session_service import hash_session_token
 
@@ -33,6 +33,10 @@ def authenticate_ws_user(db: Session, tenant_id: UUID, token: str) -> TenantUser
     session = db.execute(
         select(UserSession).where(UserSession.session_token_hash == token_hash)
     ).scalars().first()
+    from app.security.workspace_mfa import verified
+    if user.status != "active" or ((user.mfa_enrolled or db.get(Tenant, tenant_id).mfa_required)
+                                  and not verified(session, user)):
+        raise WebSocketException(code=status.WS_1008_POLICY_VIOLATION)
     if session and session.revoked_at is not None:
         raise WebSocketException(code=status.WS_1008_POLICY_VIOLATION)
 

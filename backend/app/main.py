@@ -24,7 +24,7 @@ import app.models  # noqa: F401
 
 from app.routers import webhook
 from app.routers import chat as conversations
-from app.routers import auth, product_analytics
+from app.routers import auth, mfa, product_analytics
 from app.routers import products
 from app.routers import knowledge
 from app.routers import leads
@@ -148,6 +148,8 @@ app.add_middleware(
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     logger.info("event=request_validation_failed path=%s", request.url.path)
+    if request.url.path == "/api/login" or request.url.path.startswith("/api/mfa"):
+        return JSONResponse(status_code=422, content={"detail": "Confira os campos de autenticação"})
     if request.url.path == "/api/register":
         first_error = exc.errors()[0] if exc.errors() else {}
         location = first_error.get("loc", [])
@@ -185,6 +187,7 @@ preflight_handler = options_handler
 
 # ✅ ROUTES
 app.include_router(auth.router, prefix="/api")
+app.include_router(mfa.router, prefix="/api")
 app.include_router(product_analytics.router, prefix="/api")
 app.include_router(product_analytics.admin_router, prefix="/api")
 app.include_router(conversations.router, prefix="/api")
