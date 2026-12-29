@@ -1279,3 +1279,8 @@ def send_whatsapp_message(*, message_data: dict[str, Any]) -> dict[str, str] | N
         )
         logger.info("[OUTBOUND SEND LOCK RELEASED] tenant_id=%s phone=%s", tenant_id, phone)
 from app.observability.runtime_choice_trace import runtime_trace
+
+
+def send_sector_notice(operation: str):
+    from app.services.sector_notices import deliver
+    deliver(operation)

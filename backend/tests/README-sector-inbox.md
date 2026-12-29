@@ -191,3 +191,9 @@ da pergunta, não o texto livre. O corpus citado e os protocolos ainda exigem
 política de retenção. A assistência só opera dentro do atendimento humano.
 Casos individuais exigem autenticação pelo canal institucional e continuam
 com o responsável, que pode transferi-los pela ação existente.
+
+### Avisos por solicitação do atendente
+
+A revisão `20270105_sector_notices` exige que API e RQ conheçam o mesmo esquema antes da ativação. O piloto começa desligado. Requer o Inbox por setor, autoridade de despacho, recibos de envio e de status, captura assinada em hold e `WAZZA_SECTOR_NOTICES=1`. A tela solicita um aviso por protocolo e finalidade. A ausência exige fila sem responsável e autorização de atendimento. O convite exige encerramento pelo operador e pesquisa elegível. Ambos exigem a janela aberta. A retomada exige responsável, janela encerrada e consentimento próprio. O único modelo suportado é retomada_atendimento, utilitário pt_BR sem variáveis e só com corpo, conferido no catálogo da conta antes de reservar e no worker.
+
+GET consulta, POST solicita ou retoma o mesmo identificador por até dez minutos. A API não aceita texto, conta, telefone ou carimbo de consentimento do navegador. O worker consulta a origem novamente sob a guarda de despacho. Mudanças de responsável, autorização, conta ou conteúdo invalidam a intenção. Uma tentativa incerta aguarda conciliação positiva. A fila e o retorno HTTP do provedor não comprovam entrega. Desabilitar a flag impede novas operações e conserva as evidências. Conserve os consumidores compatíveis para tratar callbacks pendentes.

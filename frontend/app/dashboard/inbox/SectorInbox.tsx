@@ -5,6 +5,7 @@ import { SectorCalendar, type Hours } from "./SectorCalendar";
 import { ContactPolicy, type Policy } from "./ContactPolicy";
 import { Curation, Guidance } from "./Guidance";
 import { SurveyReport } from "./SurveyReport";
+import { SectorNotice } from "./SectorNotice";
 import { SectorReply } from "./SectorReply";
 import { apiFetch, getMessagesByConversation, listWorkspaceUsers } from "@/lib/api";
 import type { Message, WorkspaceUser } from "@/lib/types";
@@ -13,7 +14,7 @@ type Item = { id: string; name: string };
 type Ticket = Item & {
   position: number | null; outside?: boolean; estimate?: string | null; preview?: string;
   sector: string; protocol: string; revision: number; owner: string | null };
-type Board = { calendars: Record<string, Hours>; teams: Record<string, string[]>; agent: string; manage: boolean; sectors: Item[]; triage: Item[]; tickets: Ticket[] };
+type Board = { notices_enabled: boolean; calendars: Record<string, Hours>; teams: Record<string, string[]>; agent: string; manage: boolean; sectors: Item[]; triage: Item[]; tickets: Ticket[] };
 const labels = { open: "Entrada", claim: "Atendimento assumido", transfer: "Transferência", close: "Encerramento" };
 type Movement = { revision: number; sector: string; kind: keyof typeof labels; reason?: string; at: string };
 const field = "min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm";
@@ -34,6 +35,7 @@ export default function SectorInbox() {
   const [busy, setBusy] = useState(false);
   const [filter, setFilter] = useState("");
   const [notice, setNotice] = useState("");
+  const [closed, setClosed] = useState<Ticket>();
   const [editing, setEditing] = useState("");
   const generation = useRef(0);
 
@@ -102,10 +104,11 @@ export default function SectorInbox() {
     const body = { kind, operation_id: crypto.randomUUID(), revision: ticket?.revision ?? 0,
       protocol: ticket?.protocol, sector_id: fields?.get("sector"), reason: fields?.get("reason") };
     void refresh(async () => {
-      await request("conversations/" + item.id + "/actions", body);
+      const receipt = await request<{ revision: number }>("conversations/" + item.id + "/actions", body);
       if (kind !== "close" || !ticket) return;
       try {
         const result = await request<{ preview: string | null }>("tickets/" + ticket.protocol + "/survey");
+        if (result.preview) setClosed({ ...ticket, revision: receipt.revision });
         setNotice(result.preview ? "Protocolo encerrado. Prévia sem envio · " + result.preview
           : "Protocolo encerrado. Pesquisa indisponível.");
       } catch {
@@ -128,6 +131,11 @@ export default function SectorInbox() {
         <h1 className="text-xl font-semibold">Filas de atendimento</h1>
         <button className={field} disabled={busy} onClick={() => refresh()}>Atualizar</button>
       </header>
+      {closed && board?.notices_enabled && <div className="rounded-lg border bg-white p-3">
+        <p>Pesquisa de {closed.name} · {closed.protocol}</p>
+        <SectorNotice key={closed.protocol} ticket={closed} kind="survey" />
+        <button className={field} onClick={() => setClosed(undefined)}>Dispensar</button>
+      </div>}
       {notice && <p role="status">{notice}</p>}
       {error && <p role="alert" className="text-red-800">{error}</p>}
       {busy && <p role="status">Atualizando…</p>}
@@ -220,6 +228,10 @@ export default function SectorInbox() {
             <h2 className="font-semibold">{ticket.name}</h2>
             <p className="break-all text-sm">Protocolo {ticket.protocol}</p>
             <ContactPolicy policy={view.policy} />
+            {board.notices_enabled && !ticket.owner && ticket.preview && view.policy.allowed &&
+              <SectorNotice key={ticket.protocol + "/away"} kind="away" ticket={ticket} />}
+            {board.notices_enabled && ticket.owner === board.agent && view.policy.template &&
+              <SectorNotice key={ticket.protocol + "/resume"} kind="resume" ticket={ticket} />}
             {ticket.outside && <aside className="rounded-lg bg-amber-50 p-3 text-sm">
               <strong>Fora do expediente</strong>
               {ticket.preview && view.policy.allowed && <p>Prévia sem envio · {ticket.preview}</p>}

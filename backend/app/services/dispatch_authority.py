@@ -69,7 +69,7 @@ def permit(context, payload):
         if not db.scalar(text("SELECT pg_try_advisory_xact_lock(wazza_dispatch_lock(:conv))"), {"conv":conv}):
             raise RuntimeError("dispatch_busy_before_transport")
         row = db.execute(text("""
-            SELECT o.epoch, o.service_permission, o.superseded_at, c.dispatch_epoch, c.mode, c.assigned_user_id, o.actor_id,
+            SELECT o.epoch, o.sector_notice, o.service_permission, o.superseded_at, c.dispatch_epoch, c.mode, c.assigned_user_id, o.actor_id,
                    p.phone_number_id, p.id AS provider, o.line, c.phone_number,
                    m.text AS body, m.from_me, m.sender_type
             FROM whatsapp_dispatch_origin o
@@ -87,7 +87,12 @@ def permit(context, payload):
                                WHERE operation_id=:op AND tenant_id=:tenant"""), params)
             db.commit()
             raise Superseded("dispatch_epoch_superseded")
-        if row.actor_id:
+        if row.sector_notice:
+            from app.services.sector_notices import guard
+            if not context.get("sector_notice"):
+                raise ReconciliationRequired("notice_context_unverified")
+            guard(db, params["op"], payload)
+        elif row.actor_id:
             if (row.mode != "human" or row.actor_id != row.assigned_user_id or not row.from_me
                     or row.sender_type != "human_agent" or payload.get("type") != "text"
                     or row.body != payload.get("text", {}).get("body")):
@@ -118,7 +123,7 @@ def permit(context, payload):
             raise ReconciliationRequired("dispatch_human_active")
         # Inspect committed attempts while holding the same conversation lock as claim().
         # A new text can retry this pre-transport check without replaying the older write.
-        if payload.get("type") == "text":
+        if row.sector_notice or payload.get("type") == "text":
             from app.services import inbox_wait
             key = {**params, "conv":conv}
             prior = db.scalar(text("""

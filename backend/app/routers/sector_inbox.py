@@ -1,10 +1,10 @@
-"""Pilot for human support queues. No delivery or background jobs."""
+"""Pilot for human support queues. Notices require a separate opt-in."""
 from datetime import date, datetime
 import os
 from typing import Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, delete, exists, select
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -231,8 +231,10 @@ def board(actor: TenantUser = Depends(operator), db: Session = Depends(get_db)):
     tickets = [{"id": c.id, "name": c.name or c.phone_number, "sector": t.sector_id,
                      "protocol": t.protocol, "revision": t.revision, "owner": c.assigned_user_id,
                      "queued_at": t.queued_at} for t, c in rows]
+    from app.services import sector_notices
     sector_calendar.annotate(tickets, sectors, now())
     return {
+        "notices_enabled": sector_notices.enabled(),
         "calendars": {s.id: s.service_calendar for s in sectors if s.service_calendar} if actor.role in MANAGERS else {},
         "teams": teams, "agent": actor.id, "manage": actor.role in MANAGERS,
         "sectors": [{"id": s.id, "name": s.name} for s in sectors],
@@ -373,3 +375,12 @@ def move_ticket(conversation_id: UUID, body: Action, actor: TenantUser = Depends
     result = receipt(movement)
     commit(db)
     return result
+
+
+@router.get("/tickets/{protocol}/notices/{kind}")
+@router.post("/tickets/{protocol}/notices/{kind}")
+def notice(protocol: UUID, kind: Literal["away", "resume", "survey"], revision: int, request: Request,
+           actor: TenantUser = Depends(operator), db: Session = Depends(get_db)):
+    from app.services import sector_notices
+    return sector_notices.reserve(db, actor.tenant_id, actor.id, protocol, revision, kind,
+                                  enqueue=request.method == "POST")
