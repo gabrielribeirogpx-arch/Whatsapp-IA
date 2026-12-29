@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { SectorCalendar, type Hours } from "./SectorCalendar";
 import { ContactPolicy, type Policy } from "./ContactPolicy";
+import { Curation, Guidance } from "./Guidance";
 import { SurveyReport } from "./SurveyReport";
 import { SectorReply } from "./SectorReply";
 import { apiFetch, getMessagesByConversation, listWorkspaceUsers } from "@/lib/api";
@@ -131,6 +132,7 @@ export default function SectorInbox() {
       {error && <p role="alert" className="text-red-800">{error}</p>}
       {busy && <p role="status">Atualizando…</p>}
       {board && <fieldset disabled={busy} className="min-w-0 space-y-4">
+        {board.manage && <Curation />}
         {board.manage && <details className="rounded-xl border bg-white p-4">
           <summary className="cursor-pointer font-medium">Triagem ({board.triage.length}) e criação de setores</summary>
           <form className="my-4 flex flex-wrap items-end gap-3" onSubmit={e => {
@@ -230,6 +232,7 @@ export default function SectorInbox() {
             </li>)}</ol>
             {!ticket.owner && <button className={button} onClick={() => move(ticket, "claim")}>Assumir atendimento</button>}
             {ticket.owner === board.agent && <>
+              <Guidance protocol={ticket.protocol} revision={ticket.revision} />
               <SectorReply allowed={view.policy.allowed} ticket={ticket} agent={board.agent} />
               <form className="grid gap-2" onSubmit={e => {
                 e.preventDefault(); move(ticket, "transfer", new FormData(e.currentTarget));
