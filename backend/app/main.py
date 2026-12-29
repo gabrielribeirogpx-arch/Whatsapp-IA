@@ -47,6 +47,7 @@ from app.routers import integration_connections, google_calendar_integration, gm
 from app.routers import billing
 from app.routers import marketplace
 from app.middleware.tenant_context import TenantContextMiddleware
+from app.observability.readiness import HTTPFailureEvents, router as readiness_router
 from app.api.debug import router as debug_router
 from app.api.flow_runtime import router as flow_runtime_router
 from app.api.whatsapp_webhook import router as whatsapp_webhook_router
@@ -238,6 +239,10 @@ app.include_router(runtime_health_router, prefix="/api")
 app.include_router(runtime_metrics_router, prefix="/api")
 app.include_router(runtime_flow_debug_router)
 app.include_router(debugger_router)
+
+
+app.add_middleware(HTTPFailureEvents)
+app.include_router(readiness_router)
 
 
 # ✅ HEALTH
