@@ -13,6 +13,7 @@ from app.db.base import Base
 
 class TenantUser(Base):
     __tablename__ = "tenant_users"
+    mfa_enrolled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     __table_args__ = (UniqueConstraint("email", name="uq_tenant_users_email"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)

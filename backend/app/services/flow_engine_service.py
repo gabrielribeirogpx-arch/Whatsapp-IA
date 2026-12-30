@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 import unicodedata
 import uuid
 import logging
@@ -699,7 +700,11 @@ def _get_flow_version_by_id(db: Session, flow: Flow, version_id: uuid.UUID | Non
     if not version_id:
         return None
     return db.execute(
-        select(FlowVersion).where(FlowVersion.id == version_id, FlowVersion.flow_id == flow.id)
+        select(FlowVersion).where(
+            FlowVersion.id == version_id,
+            FlowVersion.flow_id == flow.id,
+            or_(FlowVersion.tenant_id == flow.tenant_id, FlowVersion.tenant_id.is_(None)),
+        )
     ).scalars().first()
 
 
@@ -972,7 +977,7 @@ def load_published_runtime_graph(
                 len(cached.get("edges", [])) if isinstance(cached.get("edges"), list) else 0,
                 cached_node_ids,
             )
-            return cached
+            return deepcopy(cached)
 
     runtime_payload = {
         "source": "published_version",
@@ -987,12 +992,23 @@ def load_published_runtime_graph(
         "graph_checksum": graph_checksum,
         "cache_key": cache_key,
     }
-    _FLOW_RUNTIME_CACHE[cache_key] = runtime_payload
-    return runtime_payload
+    _FLOW_RUNTIME_CACHE[cache_key] = deepcopy(runtime_payload)
+    return deepcopy(runtime_payload)
 
 
 def resolve_runtime_flow_graph(db: Session, tenant_id: uuid.UUID, flow_id: str) -> dict[str, Any]:
-    return load_published_runtime_graph(db=db, flow_id=flow_id, tenant_id=tenant_id)
+    graph = load_published_runtime_graph(db=db, flow_id=flow_id, tenant_id=tenant_id)
+    # The publication diagnostic must not invent a start from list order.
+    # Historical sessions may resume from an explicit cursor instead.
+    for node in graph["nodes"]:
+        if not isinstance(node, dict) or not node.get("id"):
+            continue
+        if str(node.get("type", "")).strip().lower() == "start" or any(
+            isinstance(source, dict) and source.get("isStart") is True
+            for source in (node, node.get("data"), node.get("metadata_json"))
+        ):
+            return graph
+    raise HTTPException(status_code=409, detail="Published version sem nó inicial.")
 
 
 def _load_flow_version_runtime(flow: Flow, tenant_id: uuid.UUID, flow_version: FlowVersion) -> dict[str, Any]:

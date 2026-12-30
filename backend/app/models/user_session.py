@@ -12,6 +12,7 @@ from app.db.base import Base
 
 class UserSession(Base):
     __tablename__ = "user_sessions"
+    mfa_verified_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     __table_args__ = (
         Index("ix_user_sessions_tenant_user_revoked", "tenant_id", "user_id", "revoked_at"),
         Index("ix_user_sessions_token_hash", "session_token_hash", unique=True),

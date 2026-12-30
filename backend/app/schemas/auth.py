@@ -22,12 +22,14 @@ class RegisterRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
+    factor: str | None = Field(default=None, max_length=40, repr=False)
     email: str = Field(min_length=5, max_length=255)
     password: str = Field(min_length=8, max_length=128)
     turnstile_token: str | None = Field(default=None, max_length=4096)
 
 
 class TenantAuthResponse(BaseModel):
+    needs_enrollment: bool = False
     tenant_id: UUID
     slug: str
     token: str

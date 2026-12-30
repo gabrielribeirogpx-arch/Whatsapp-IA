@@ -319,7 +319,9 @@ def _candidate_metadata(chunk: KnowledgeChunk, source_name: str | None, *, score
 
 
 def _load_candidate_chunks(db: Session, tenant_id: uuid.UUID, filters: dict[str, Any] | None = None, embeddings_only: bool = False) -> list[tuple[KnowledgeChunk, str | None]]:
-    stmt = select(KnowledgeChunk, KnowledgeSource.name).join(KnowledgeSource, KnowledgeChunk.source_id == KnowledgeSource.id, isouter=True).where(KnowledgeChunk.tenant_id == tenant_id)
+    stmt = select(KnowledgeChunk, KnowledgeSource.name).join(KnowledgeSource, (KnowledgeChunk.source_id == KnowledgeSource.id) & (KnowledgeChunk.tenant_id == KnowledgeSource.tenant_id), isouter=True).where(KnowledgeChunk.tenant_id == tenant_id)
+    if filters and filters.get("reviewed_chunk") is not None:
+        stmt = stmt.where(KnowledgeChunk.id == filters["reviewed_chunk"], KnowledgeSource.status == "ready")
     if embeddings_only:
         stmt = stmt.where(KnowledgeChunk.embedding_json.is_not(None))
     stmt = _apply_chunk_filters(stmt, filters).order_by(KnowledgeChunk.created_at.desc()).limit(RAG_MAX_CANDIDATE_CHUNKS)
@@ -337,7 +339,7 @@ def _textual_retrieve_context(db: Session, tenant_id: uuid.UUID, query: str, top
             ranked.append((score, chunk, source_name))
     ranked.sort(key=lambda item: item[0], reverse=True)
     results = [_candidate_metadata(chunk, source_name, score=score, mode="text", text_score=score) for score, chunk, source_name in ranked[:top_k]]
-    if results:
+    if results or _source_ids_from_filters(filters) or (filters and "reviewed_chunk" in filters):
         return results
     terms = _tokens(query)[:6]
     if terms:
@@ -455,7 +457,7 @@ def retrieve_recent_chunks(db: Session, tenant_id: uuid.UUID, query: str, top_k:
         return []
     stmt = (
         select(KnowledgeChunk, KnowledgeSource.name)
-        .join(KnowledgeSource, KnowledgeChunk.source_id == KnowledgeSource.id, isouter=True)
+        .join(KnowledgeSource, (KnowledgeChunk.source_id == KnowledgeSource.id) & (KnowledgeChunk.tenant_id == KnowledgeSource.tenant_id), isouter=True)
         .where(KnowledgeChunk.tenant_id == tenant_id, KnowledgeChunk.id.in_(ids))
     )
     stmt = _apply_chunk_filters(stmt, filters)
