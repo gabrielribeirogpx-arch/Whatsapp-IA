@@ -55,7 +55,15 @@ from app.services.tenant_service import (
 )
 from app.services.queue import enqueue_send_message
 
+from app.routers import campaign_demo, contract_usage, sia_demo, annual_contract, privacy_requests, tenant_export
+
 router = APIRouter(tags=["chat"])
+router.include_router(contract_usage.router)
+router.include_router(annual_contract.router)
+router.include_router(privacy_requests.router)
+router.include_router(tenant_export.router)
+router.include_router(sia_demo.router)
+router.include_router(campaign_demo.router)
 router.include_router(sector_inbox.router)
 router.include_router(institutional.router)
 logger = logging.getLogger(__name__)
@@ -289,6 +297,9 @@ def get_messages(
     actor: TenantUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    from app.services import inbox_lines
+    if inbox_lines.selected(tenant.id):
+        raise HTTPException(409, "Selecione a conversa da linha")
     sanitized_phone = normalize_phone(phone)
     conversation = db.execute(
         select(Conversation)
@@ -342,6 +353,9 @@ def get_messages_by_contact(
     actor: TenantUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    from app.services import inbox_lines
+    if inbox_lines.selected(tenant.id):
+        raise HTTPException(409, "Selecione a conversa da linha")
     conversation = db.execute(
         select(Conversation)
         .options(load_only(Conversation.id))

@@ -12,7 +12,7 @@ from app.database import get_db
 from app.models import Contact, Tenant, WhatsAppCampaign, WhatsAppCampaignRecipient
 from app.models.tenant_whatsapp_provider import TenantWhatsAppProvider
 from app.models.whatsapp_message_template import WhatsAppMessageTemplate
-from app.services.queue import get_queue
+from app.services import campaign_schedule
 from app.services.tenant_service import get_current_tenant
 
 router = APIRouter(prefix="/api/whatsapp/campaigns", tags=["whatsapp-campaigns"])
@@ -35,7 +35,7 @@ def _serialize_campaign(c: WhatsAppCampaign) -> dict:
         "status": c.status,
         "provider_id": str(c.provider_id),
         "template_id": str(c.template_id),
-        "scheduled_at": c.scheduled_at.isoformat() if c.scheduled_at else None,
+        "scheduled_at": c.scheduled_at.isoformat() + "Z" if c.scheduled_at else None,
         "started_at": c.started_at.isoformat() if c.started_at else None,
         "completed_at": c.completed_at.isoformat() if c.completed_at else None,
         "total_recipients": c.total_recipients,
@@ -43,7 +43,7 @@ def _serialize_campaign(c: WhatsAppCampaign) -> dict:
         "total_delivered": c.total_delivered,
         "total_read": c.total_read,
         "total_failed": c.total_failed,
-        "metadata_json": c.metadata_json or {},
+        "metadata_json": campaign_schedule.metadata(c.metadata_json),
         "created_at": c.created_at.isoformat() if c.created_at else None,
         "updated_at": c.updated_at.isoformat() if c.updated_at else None,
     }
@@ -60,15 +60,8 @@ def create_campaign(payload: dict, db: Session = Depends(get_db), tenant: Tenant
     provider_id = payload.get("provider_id")
     template_id = payload.get("template_id")
     name = str(payload.get("name") or "Campanha").strip() or "Campanha"
-    requested_status = str(payload.get("status") or "draft").strip().lower()
-    scheduled_at = None
-    if payload.get("scheduled_at"):
-        scheduled_at = datetime.fromisoformat(str(payload.get("scheduled_at")).replace("Z", "+00:00")).replace(tzinfo=None)
-        if scheduled_at <= datetime.utcnow():
-            raise HTTPException(status_code=400, detail="Agendamento deve estar no futuro")
-        requested_status = "scheduled"
-    if requested_status not in {"draft", "scheduled"}:
-        requested_status = "draft"
+    scheduled_at = campaign_schedule.parse_schedule(payload.get("scheduled_at"))
+    schedule_now = scheduled_at is not None and payload.get("defer_schedule") is not True
 
     provider = db.execute(select(TenantWhatsAppProvider).where(TenantWhatsAppProvider.id == provider_id, TenantWhatsAppProvider.tenant_id == tenant.id)).scalars().first()
     if not provider or provider.status != "connected":
@@ -85,14 +78,17 @@ def create_campaign(payload: dict, db: Session = Depends(get_db), tenant: Tenant
         provider_id=provider_id,
         template_id=template_id,
         name=name,
-        status=requested_status,
+        status="draft",
         scheduled_at=scheduled_at,
-        metadata_json=payload.get("metadata_json") if isinstance(payload.get("metadata_json"), dict) else {},
+        metadata_json={k:v for k,v in campaign_schedule.metadata(payload.get("metadata_json")).items() if k != "_sia_demo"},
         created_by="console",
     )
-    db.add(campaign); db.commit(); db.refresh(campaign)
-    if campaign.status == "scheduled" and campaign.scheduled_at:
-        get_queue("normal").enqueue_at(campaign.scheduled_at, "app.workers.campaign_worker.process_campaign", str(campaign.id), str(tenant.id), job_timeout=600)
+    db.add(campaign)
+    if schedule_now:
+        campaign_schedule.publish(db, campaign)
+    else:
+        db.commit()
+        db.refresh(campaign)
     return _serialize_campaign(campaign)
 
 # --- Campaign analytics helpers/endpoints ---
@@ -260,15 +256,15 @@ def analytics_export(type: str = "campaigns", start: str | None = None, end: str
 @router.get("/{campaign_id}")
 def get_campaign(campaign_id: str, db: Session = Depends(get_db), tenant: Tenant = Depends(get_current_tenant)):
     c = db.execute(select(WhatsAppCampaign).where(WhatsAppCampaign.id == campaign_id, WhatsAppCampaign.tenant_id == tenant.id)).scalars().first()
-    if not c:
+    if not c or (c.metadata_json or {}).get("_sia_demo"):
         raise HTTPException(status_code=404, detail="Campaign not found")
     return _serialize_campaign(c)
 
 
 @router.put("/{campaign_id}")
 def update_campaign(campaign_id: str, payload: dict, db: Session = Depends(get_db), tenant: Tenant = Depends(get_current_tenant)):
-    c = db.execute(select(WhatsAppCampaign).where(WhatsAppCampaign.id == campaign_id, WhatsAppCampaign.tenant_id == tenant.id)).scalars().first()
-    if not c:
+    c = db.execute(select(WhatsAppCampaign).where(WhatsAppCampaign.id == campaign_id, WhatsAppCampaign.tenant_id == tenant.id).with_for_update()).scalars().first()
+    if not c or (c.metadata_json or {}).get("_sia_demo"):
         raise HTTPException(status_code=404, detail="Campaign not found")
     if c.status not in {"draft", "paused"}:
         raise HTTPException(status_code=409, detail="Apenas campanhas em rascunho ou pausadas podem ser editadas")
@@ -281,9 +277,12 @@ def update_campaign(campaign_id: str, payload: dict, db: Session = Depends(get_d
         c.template_id = payload.get("template_id")
     if "scheduled_at" in payload:
         raw_scheduled_at = payload.get("scheduled_at")
-        c.scheduled_at = datetime.fromisoformat(raw_scheduled_at) if raw_scheduled_at else None
+        c.scheduled_at = campaign_schedule.parse_schedule(raw_scheduled_at)
     if "metadata_json" in payload and isinstance(payload.get("metadata_json"), dict):
-        c.metadata_json = payload.get("metadata_json") or {}
+        current = (c.metadata_json or {}).get(campaign_schedule.GENERATION)
+        c.metadata_json = {k:v for k,v in campaign_schedule.metadata(payload["metadata_json"]).items() if k != "_sia_demo"}
+        if current:
+            c.metadata_json[campaign_schedule.GENERATION] = current
     c.updated_at = datetime.utcnow()
     db.commit(); db.refresh(c)
     return _serialize_campaign(c)
@@ -292,7 +291,7 @@ def update_campaign(campaign_id: str, payload: dict, db: Session = Depends(get_d
 @router.delete("/{campaign_id}")
 def delete_campaign(campaign_id: str, db: Session = Depends(get_db), tenant: Tenant = Depends(get_current_tenant)):
     c = db.execute(select(WhatsAppCampaign).where(WhatsAppCampaign.id == campaign_id, WhatsAppCampaign.tenant_id == tenant.id)).scalars().first()
-    if not c:
+    if not c or (c.metadata_json or {}).get("_sia_demo"):
         raise HTTPException(status_code=404, detail="Campaign not found")
     if c.status == "running":
         raise HTTPException(status_code=409, detail="Pause a campanha antes de excluir")
@@ -303,7 +302,7 @@ def delete_campaign(campaign_id: str, db: Session = Depends(get_db), tenant: Ten
 @router.post("/{campaign_id}/recipients/import")
 def import_recipients(campaign_id: str, payload: dict, db: Session = Depends(get_db), tenant: Tenant = Depends(get_current_tenant)):
     c = db.execute(select(WhatsAppCampaign).where(WhatsAppCampaign.id == campaign_id, WhatsAppCampaign.tenant_id == tenant.id)).scalars().first()
-    if not c:
+    if not c or (c.metadata_json or {}).get("_sia_demo"):
         raise HTTPException(status_code=404, detail="Campaign not found")
     recipients = payload.get("recipients") or []
 
@@ -322,7 +321,7 @@ def import_recipients(campaign_id: str, payload: dict, db: Session = Depends(get
 @router.post("/{campaign_id}/recipients/import-from-contacts")
 def import_recipients_from_contacts(campaign_id: str, payload: dict, db: Session = Depends(get_db), tenant: Tenant = Depends(get_current_tenant)):
     c = db.execute(select(WhatsAppCampaign).where(WhatsAppCampaign.id == campaign_id, WhatsAppCampaign.tenant_id == tenant.id)).scalars().first()
-    if not c:
+    if not c or (c.metadata_json or {}).get("_sia_demo"):
         raise HTTPException(status_code=404, detail="Campaign not found")
     ids = payload.get("contact_ids") or []
     if not ids:
@@ -412,11 +411,13 @@ def import_recipients_from_contacts(campaign_id: str, payload: dict, db: Session
 
 @router.post("/{campaign_id}/start")
 def start_campaign(campaign_id: str, db: Session = Depends(get_db), tenant: Tenant = Depends(get_current_tenant)):
-    c = db.execute(select(WhatsAppCampaign).where(WhatsAppCampaign.id == campaign_id, WhatsAppCampaign.tenant_id == tenant.id)).scalars().first()
-    if not c:
+    c = db.execute(select(WhatsAppCampaign).where(WhatsAppCampaign.id == campaign_id, WhatsAppCampaign.tenant_id == tenant.id).with_for_update()).scalars().first()
+    if not c or (c.metadata_json or {}).get("_sia_demo"):
         raise HTTPException(status_code=404, detail="Campaign not found")
-    if c.status == "running":
-        raise HTTPException(status_code=400, detail="Campaign is already running")
+    if c.status != "draft":
+        raise HTTPException(409, "Somente rascunhos podem ser iniciados")
+    if c.scheduled_at and c.scheduled_at <= datetime.utcnow():
+        raise HTTPException(400, "Reagende a campanha para um horário futuro")
     provider = db.execute(
         select(TenantWhatsAppProvider).where(
             TenantWhatsAppProvider.id == c.provider_id,
@@ -450,24 +451,14 @@ def start_campaign(campaign_id: str, db: Session = Depends(get_db), tenant: Tena
                     status_code=400,
                     detail=f"Faltou preencher {', '.join(missing)}.",
                 )
-    if c.scheduled_at and c.scheduled_at > datetime.utcnow():
-        c.status = "scheduled"
-        db.commit()
-        get_queue("normal").enqueue_at(c.scheduled_at, "app.workers.campaign_worker.process_campaign", str(c.id), str(tenant.id), job_timeout=600)
-        db.refresh(c)
-        return _serialize_campaign(c)
-    c.status = "running"
-    c.started_at = c.started_at or datetime.utcnow()
-    db.commit()
-    get_queue("normal").enqueue("app.workers.campaign_worker.process_campaign", str(c.id), str(tenant.id), job_timeout=600)
-    db.refresh(c)
+    campaign_schedule.publish(db, c)
     return _serialize_campaign(c)
 
 
 @router.post("/{campaign_id}/pause")
 def pause_campaign(campaign_id: str, db: Session = Depends(get_db), tenant: Tenant = Depends(get_current_tenant)):
-    c = db.execute(select(WhatsAppCampaign).where(WhatsAppCampaign.id == campaign_id, WhatsAppCampaign.tenant_id == tenant.id)).scalars().first()
-    if not c:
+    c = db.execute(select(WhatsAppCampaign).where(WhatsAppCampaign.id == campaign_id, WhatsAppCampaign.tenant_id == tenant.id).with_for_update()).scalars().first()
+    if not c or (c.metadata_json or {}).get("_sia_demo"):
         raise HTTPException(status_code=404, detail="Campaign not found")
     if c.status not in {"running", "scheduled"}:
         raise HTTPException(status_code=409, detail="Apenas campanhas agendadas ou em execução podem ser pausadas")
@@ -479,30 +470,35 @@ def pause_campaign(campaign_id: str, db: Session = Depends(get_db), tenant: Tena
 
 @router.post("/{campaign_id}/resume")
 def resume_campaign(campaign_id: str, db: Session = Depends(get_db), tenant: Tenant = Depends(get_current_tenant)):
-    c = db.execute(select(WhatsAppCampaign).where(WhatsAppCampaign.id == campaign_id, WhatsAppCampaign.tenant_id == tenant.id)).scalars().first()
-    if not c:
+    c = db.execute(select(WhatsAppCampaign).where(WhatsAppCampaign.id == campaign_id, WhatsAppCampaign.tenant_id == tenant.id).with_for_update()).scalars().first()
+    if not c or (c.metadata_json or {}).get("_sia_demo"):
         raise HTTPException(status_code=404, detail="Campaign not found")
     if c.status != "paused":
         raise HTTPException(status_code=409, detail="Apenas campanhas pausadas podem ser retomadas")
-    c.status = "running"
-    c.started_at = c.started_at or datetime.utcnow()
-    c.updated_at = datetime.utcnow()
-    db.commit()
-    get_queue("normal").enqueue("app.workers.campaign_worker.process_campaign", str(c.id), str(tenant.id), job_timeout=600)
-    db.refresh(c)
+    # Only work that has never crossed the transport boundary is eligible.
+    queued = db.query(WhatsAppCampaignRecipient).filter(
+        WhatsAppCampaignRecipient.campaign_id == c.id,
+        WhatsAppCampaignRecipient.status == "queued",
+        WhatsAppCampaignRecipient.provider_message_id.is_(None),
+    )
+    if (c.metadata_json or {}).get(campaign_schedule.GENERATION):
+        queued.update({"status": "pending"}, synchronize_session=False)
+    elif queued.first() is not None:
+        raise HTTPException(409, "Concilie as tentativas antigas antes de retomar a campanha")
+    campaign_schedule.publish(db, c)
     return _serialize_campaign(c)
 
 
 @router.post("/{campaign_id}/cancel")
 def cancel_campaign(campaign_id: str, db: Session = Depends(get_db), tenant: Tenant = Depends(get_current_tenant)):
-    c = db.execute(select(WhatsAppCampaign).where(WhatsAppCampaign.id == campaign_id, WhatsAppCampaign.tenant_id == tenant.id)).scalars().first()
-    if not c:
+    c = db.execute(select(WhatsAppCampaign).where(WhatsAppCampaign.id == campaign_id, WhatsAppCampaign.tenant_id == tenant.id).with_for_update()).scalars().first()
+    if not c or (c.metadata_json or {}).get("_sia_demo"):
         raise HTTPException(status_code=404, detail="Campaign not found")
     if c.status not in {"scheduled", "running", "paused"}:
         raise HTTPException(status_code=409, detail="Campanha não pode ser cancelada neste status")
     c.status = "cancelled"
     c.completed_at = c.completed_at or datetime.utcnow()
-    metadata = c.metadata_json if isinstance(c.metadata_json, dict) else {}
+    metadata = dict(c.metadata_json or {})
     metadata.update({"cancelled_by": "console", "cancelled_at": datetime.utcnow().isoformat()})
     c.metadata_json = metadata
     c.updated_at = datetime.utcnow()
@@ -513,7 +509,7 @@ def cancel_campaign(campaign_id: str, db: Session = Depends(get_db), tenant: Ten
 @router.get("/{campaign_id}/recipients")
 def list_recipients(campaign_id: str, db: Session = Depends(get_db), tenant: Tenant = Depends(get_current_tenant)):
     c = db.execute(select(WhatsAppCampaign).where(WhatsAppCampaign.id == campaign_id, WhatsAppCampaign.tenant_id == tenant.id)).scalars().first()
-    if not c:
+    if not c or (c.metadata_json or {}).get("_sia_demo"):
         raise HTTPException(status_code=404, detail="Campaign not found")
     rows = db.execute(
         select(WhatsAppCampaignRecipient)

@@ -4,9 +4,9 @@ import os
 from typing import Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import and_, delete, exists, select
+from sqlalchemy import and_, delete, exists, select, func
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
@@ -212,13 +212,32 @@ def calendar(sector_id: UUID, body: sector_calendar.Calendar, actor: TenantUser 
 
 
 @router.get("/sectors")
-def board(actor: TenantUser = Depends(operator), db: Session = Depends(get_db)):
+def board(actor: TenantUser = Depends(operator), db: Session = Depends(get_db),
+          page: int | None = None, sector: UUID | None = None):
+    if page is not None and not 1 <= page <= 100000:
+        raise HTTPException(422, "Página inválida")
     tenant = actor.tenant_id
     sectors = db.scalars(select(Sector).where(Sector.tenant_id == tenant).order_by(Sector.name)).all()
-    rows = db.execute(select(Ticket, Conversation).join(Conversation, Conversation.id == Ticket.conversation_id)
-                      .where(Conversation.tenant_id == tenant, Ticket.tenant_id == tenant,
-                             Ticket.closed_at.is_(None), Ticket.sector_id.in_(member_sectors(actor)))
-                      .order_by(Ticket.queued_at, Ticket.protocol))
+    order = (Ticket.queued_at, Ticket.protocol)
+    owner = Conversation.assigned_user_id
+    # Compute rank over the authorized sector before slicing. The legacy API still
+    # returns the full board when no page is requested.
+    stmt = select(Ticket.protocol, Ticket.sector_id, Ticket.revision, Ticket.queued_at,
+                  Conversation.id, Conversation.name, Conversation.phone_number, Conversation.inbox_line,
+                  owner, func.count(owner).over(partition_by=Ticket.sector_id).label("busy"),
+                  func.count().filter(owner.is_(None)).over(
+                      partition_by=Ticket.sector_id, order_by=order).label("rank_waiting")
+                  ).select_from(Ticket).join(Conversation, Conversation.id == Ticket.conversation_id).where(
+                      Conversation.tenant_id == tenant, Ticket.tenant_id == tenant,
+                      Ticket.closed_at.is_(None), Ticket.sector_id.in_(member_sectors(actor))).order_by(*order)
+    if sector is not None:
+        stmt = stmt.where(Ticket.sector_id == sector)
+    if page is not None:
+        stmt = stmt.offset((page-1)*100).limit(101)
+    rows = db.execute(stmt).all()
+    more = page is not None and len(rows) > 100
+    if more:
+        rows = rows[:100]
     waiting = []
     teams = {}
     if actor.role in MANAGERS:
@@ -226,35 +245,43 @@ def board(actor: TenantUser = Depends(operator), db: Session = Depends(get_db)):
             teams.setdefault(link.sector_id, []).append(link.user_id)
         waiting = db.scalars(select(Conversation).where(
             Conversation.tenant_id == tenant, Conversation.assigned_user_id.is_(None),
-            ~exists().where(active(tenant, Conversation.id)),
+            # Materialize the non-null active IDs once, even before statistics
+            # catch up after a large import of open tickets.
+            Conversation.id.not_in(select(Ticket.conversation_id).where(
+                Ticket.tenant_id == tenant, Ticket.closed_at.is_(None))),
         ).order_by(Conversation.updated_at, Conversation.id).limit(100)).all()
-    tickets = [{"id": c.id, "name": c.name or c.phone_number, "sector": t.sector_id,
-                     "protocol": t.protocol, "revision": t.revision, "owner": c.assigned_user_id,
-                     "queued_at": t.queued_at} for t, c in rows]
-    from app.services import sector_notices
-    sector_calendar.annotate(tickets, sectors, now())
+    tickets = [{"id": r.id, "name": r.name or r.phone_number, "line": r.inbox_line, "sector": r.sector_id,
+                "protocol": r.protocol, "revision": r.revision, "owner": r.assigned_user_id,
+                "queued_at": r.queued_at} for r in rows]
+    from app.services import contract_meter, sector_notices, sia_fixture, person_history
+    sector_calendar.annotate(tickets, sectors, now(), ranks={r.protocol: (r.rank_waiting, r.busy) for r in rows})
+    from app.services import sector_auto
+    sector_auto.annotate(db, tenant, tickets)
     menu = sector_menu.describe(db, tenant) if sector_menu.enabled() else None
     return {
+        "meter_enabled": actor.role == "owner" and contract_meter.enabled(tenant),
+        "person_history": person_history.enabled(tenant),
+        "sia_enabled": any(p.tenant == tenant and actor.id in p.operators for p in sia_fixture.profiles()),
         "menu": menu if actor.role in MANAGERS else None,
         "menu_enabled": bool(menu and menu["enabled"]),
         "notices_enabled": sector_notices.enabled(),
         "calendars": {s.id: s.service_calendar for s in sectors if s.service_calendar} if actor.role in MANAGERS else {},
         "teams": teams, "agent": actor.id, "manage": actor.role in MANAGERS,
         "sectors": [{"id": s.id, "name": s.name} for s in sectors],
-        "triage": [{"id": c.id, "name": c.name or c.phone_number} for c in waiting],
-        "tickets": tickets,
+        "triage": [{"id": c.id, "name": c.name or c.phone_number, "line": c.inbox_line} for c in waiting],
+        "tickets": tickets, "page": page, "more": more,
     }
 
 
 @router.get("/tickets/{protocol}/policy")
 def policy(protocol: UUID, actor: TenantUser = Depends(operator), db: Session = Depends(get_db)):
-    phone = db.scalar(select(Conversation.phone_number).join(Ticket, Ticket.conversation_id == Conversation.id)
+    conversation = db.scalar(select(Conversation).join(Ticket, Ticket.conversation_id == Conversation.id)
                       .where(Conversation.tenant_id == actor.tenant_id, Ticket.tenant_id == actor.tenant_id,
                              Ticket.protocol == protocol, Ticket.closed_at.is_(None),
                              Ticket.sector_id.in_(member_sectors(actor))))
-    if not phone:
+    if not conversation:
         raise HTTPException(404, "Atendimento não encontrado")
-    return sector_policy.describe(db, actor.tenant_id, phone)
+    return sector_policy.describe(db, actor.tenant_id, conversation.phone_number, conversation.id)
 
 
 @router.get("/sectors/{sector_id}/satisfaction")
@@ -382,6 +409,10 @@ def move_ticket(conversation_id: UUID, body: Action, actor: TenantUser = Depends
                         revision=ticket.revision, sector_id=ticket.sector_id, actor_id=actor.id,
                         kind=body.kind, reason=body.reason)
     db.add(movement)
+    if body.kind == "close":
+        from app.services import sector_auto
+        db.flush()
+        sector_auto.stage(db, c, "survey", closed=ticket, closer=actor.id)
     result = receipt(movement)
     commit(db)
     return result
@@ -434,3 +465,10 @@ def simulate_menu(body: Simulation, actor: TenantUser = Depends(menu_manager), d
     return {"prompt": sector_menu.render(rule, names),
             "destination": names.get(result[0], "Triagem manual") if result else None,
             "reason": result[1] if result else "Fora do menu"}
+
+
+@router.get("/tickets/{protocol}/person")
+def person(protocol: UUID, response: Response, actor=Depends(operator), db: Session = Depends(get_db)):
+    from app.services.person_history import timeline
+    response.headers["Cache-Control"] = "private, no-store"
+    return timeline(db, actor, protocol)

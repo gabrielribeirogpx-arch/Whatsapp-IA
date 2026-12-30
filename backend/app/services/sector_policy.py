@@ -58,6 +58,11 @@ def serialize(db, params):
                {"scope": f"inbox-consent/{params['tenant']}/{params['provider']}/{params['phone']}"})
 
 
+def campaign_optout_lock(db, tenant, phone):
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
+               {"key": f"campaign-refusal/{tenant}/{phone}"})
+
+
 def record(db, provider, receipt, value):
     event = value["messages"][0]
     phone = event.get("from")
@@ -67,6 +72,8 @@ def record(db, provider, receipt, value):
     if not signal:
         return
     params = scope(provider, phone)
+    if signal["purpose"] == "all" and signal["granted"] is False:
+        campaign_optout_lock(db, provider.tenant_id, phone)
     serialize(db, params)
     db.execute(text("""
         INSERT INTO inbox_signals(receipt,tenant_id,provider_id,line,account,phone,event_time,purpose,granted)
@@ -74,7 +81,11 @@ def record(db, provider, receipt, value):
     """), {**params, **signal, "receipt": receipt})
 
 
-def resolve(db, tenant, phone):
+def resolve(db, tenant, phone, conversation=None):
+    from app.services import inbox_lines
+    if inbox_lines.selected(tenant):
+        owner = inbox_lines.binding(db, tenant, conversation, phone)
+        return scope(owner, phone) if owner else None
     # Conversation has no reliable line discriminator in multi-account workspaces.
     providers = db.scalars(select(TenantWhatsAppProvider).where(
         TenantWhatsAppProvider.tenant_id == tenant).limit(2)).all()
@@ -84,7 +95,8 @@ def resolve(db, tenant, phone):
     if not p.is_active or p.provider_type != "meta_cloud" or not p.waba_id or not p.phone_number_id:
         return None
     conversations = db.scalars(select(Conversation.id).where(
-        Conversation.tenant_id == tenant, Conversation.phone_number == phone).limit(2)).all()
+        Conversation.tenant_id == tenant, Conversation.phone_number == phone,
+        Conversation.inbox_provider.is_(None)).limit(2)).all()
     return scope(p, phone) if len(conversations) == 1 else None
 
 
@@ -105,8 +117,8 @@ def latest(db, params):
     return db.scalar(text(f"SELECT max(event_time) FROM inbox_signals WHERE {SCOPE}"), params)
 
 
-def service_permission(db, tenant, phone, provider):
-    params = resolve(db, tenant, phone)
+def service_permission(db, tenant, phone, provider, conversation=None):
+    params = resolve(db, tenant, phone, conversation)
     if (not params or str(params["provider"]) != str(provider)
             or os.getenv("WAZZA_WEBHOOK_CAPTURE_MODE") != "hold"):
         return None
@@ -136,8 +148,8 @@ def template_preview(db, params):
     return {"name": item.name, "language": {"code": item.language}, "components": []}
 
 
-def describe(db, tenant, phone):
-    params = resolve(db, tenant, phone)
+def describe(db, tenant, phone, conversation=None):
+    params = resolve(db, tenant, phone, conversation)
     if not params or os.getenv("WAZZA_WEBHOOK_CAPTURE_MODE") != "hold":
         return {"allowed": False, "window": "unverified", "permissions": {}, "events": [], "template": None}
     serialize(db, params)

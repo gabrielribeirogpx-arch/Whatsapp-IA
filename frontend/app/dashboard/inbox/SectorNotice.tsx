@@ -5,7 +5,7 @@ import { apiFetch } from "@/lib/api";
 
 const labels = { menu: "Enviar menu de setores", away: "Enviar aviso de ausência", survey: "Convidar para pesquisa", resume: "Enviar modelo de retomada" };
 const states: Record<string, string> = {
-  registered: "Registrado, aguardando fila", queued: "Na fila", accepted: "Aceito pelo provedor",
+  contract_blocked: "Cota indisponível. Consulte o gestor.", registered: "Registrado, aguardando fila", queued: "Na fila", accepted: "Aceito pelo provedor",
   sent: "Enviado", delivered: "Entregue", read: "Lido", failed: "Falhou", superseded: "Aviso bloqueado ou expirado",
   reconciling: "Em conciliação. Aguarde a confirmação.", unconfirmed: "Fila sem confirmação", absent: "Sem solicitação",
 };
@@ -30,7 +30,7 @@ export function SectorNotice({ ticket, kind }: {
   useEffect(() => { void check(false); }, [path]);
   return <div className="my-2 space-x-2 text-sm">
     <span role="status">{busy ? "Consultando…" : states[state] ?? "Confira as permissões e consulte novamente."}</span>
-    {["absent", "registered", "unconfirmed"].includes(state) &&
+    {["absent", "registered", "unconfirmed", "contract_blocked"].includes(state) &&
       <button className="rounded-lg bg-teal-800 px-3 py-2 text-white" disabled={busy} onClick={() => check(true)}>
         {state === "absent" ? labels[kind] : "Retomar solicitação"}
       </button>}

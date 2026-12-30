@@ -476,7 +476,7 @@ def map_named_variables_to_meta_format(variables: dict[str, Any]) -> dict[str, s
     return {str(k): str(v) for k, v in merged.items() if v is not None}
 
 
-def send_template_message(db: Session, *, tenant_id: str, provider_id: str, template_id: str, to: str, variables: dict[str, Any], language_code: str = "pt_BR") -> dict[str, Any]:
+def send_template_message(db: Session, *, tenant_id: str, provider_id: str, template_id: str, to: str, variables: dict[str, Any], language_code: str = "pt_BR", single_attempt: bool = False) -> dict[str, Any]:
     provider = db.execute(select(TenantWhatsAppProvider).where(TenantWhatsAppProvider.id == provider_id, TenantWhatsAppProvider.tenant_id == tenant_id)).scalars().first()
     template = db.execute(select(WhatsAppMessageTemplate).where(WhatsAppMessageTemplate.id == template_id, WhatsAppMessageTemplate.tenant_id == tenant_id)).scalars().first()
     if not provider or not template:
@@ -499,7 +499,7 @@ def send_template_message(db: Session, *, tenant_id: str, provider_id: str, temp
         "type": "template",
         "template": {"name": template.name, "language": {"code": language_code or template.language or "pt_BR"}, "components": components},
     }
-    context = {"tenant_id": tenant_id, "provider_id": provider_id, "template_id": template_id, "token_length": len(token or ""), "executor": "send_template_message"}
+    context = {"tenant_id": tenant_id, "provider_id": provider_id, "template_id": template_id, "token_length": len(token or ""), "executor": "send_template_message", "single_attempt": single_attempt}
     log_message_origin_trace(
         executor="send_template_message",
         flow_id=None,
@@ -517,7 +517,7 @@ def send_template_message(db: Session, *, tenant_id: str, provider_id: str, temp
             logger.info("[WHATSAPP TEMPLATE SEND] tenant_id=%s provider_id=%s template_id=%s to=%s provider_message_id=%s", tenant_id, provider_id, template_id, to, message_id)
             return {"provider_message_id": message_id, "raw": response, "sent_at": datetime.utcnow()}
         except MetaApiError as exc:
-            if attempt == 3:
+            if single_attempt or attempt == 3:
                 logger.error("[WHATSAPP TEMPLATE SEND ERROR] tenant_id=%s provider_id=%s template_id=%s to=%s status_code=%s error=%s", tenant_id, provider_id, template_id, to, exc.status_code, str(exc))
                 raise
             asyncio.run(asyncio.sleep(2 ** attempt * 0.4))

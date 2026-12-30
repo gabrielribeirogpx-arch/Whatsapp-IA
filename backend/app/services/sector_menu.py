@@ -85,7 +85,7 @@ def choose(rule, names, command):
     return (rule.fallback if rule.fallback in names else None), reason
 
 
-def consume(db, provider, receipt, value):
+def consume(db, provider, receipt, value, *, bound=None):
     if not enabled():
         return False
     event = value["messages"][0]
@@ -101,21 +101,23 @@ def consume(db, provider, receipt, value):
     if not rule or not rule.enabled:
         return False
     # Admission already owns the per-line transaction lock. Multi-line history is ambiguous.
-    providers = db.scalars(select(TenantWhatsAppProvider.id).where(
-        TenantWhatsAppProvider.tenant_id == tenant).limit(2)).all()
-    if providers != [provider.id]:
-        return False
-    conversations = db.scalars(select(Conversation).where(
-        Conversation.tenant_id == tenant, Conversation.phone_number == phone
-    ).limit(2).with_for_update()).all()
-    if len(conversations) > 1:
-        return False
-    c = conversations[0] if conversations else Conversation(
-        id=uuid4(), tenant_id=tenant, phone_number=phone, mode="human", conversation_state="inicio")
-    if not conversations:
-        db.add(c)
-        db.flush()
-    if policy.resolve(db, tenant, phone) != policy.scope(provider, phone):
+    c = bound
+    if c is None:
+        providers = db.scalars(select(TenantWhatsAppProvider.id).where(
+            TenantWhatsAppProvider.tenant_id == tenant).limit(2)).all()
+        if providers != [provider.id]:
+            return False
+        conversations = db.scalars(select(Conversation).where(
+            Conversation.tenant_id == tenant, Conversation.phone_number == phone
+        ).limit(2).with_for_update()).all()
+        if len(conversations) > 1:
+            return False
+        c = conversations[0] if conversations else Conversation(
+            id=uuid4(), tenant_id=tenant, phone_number=phone, mode="human", conversation_state="inicio")
+        if not conversations:
+            db.add(c)
+            db.flush()
+    if policy.resolve(db, tenant, phone, c.id) != policy.scope(provider, phone):
         raise HTTPException(409, "Linha de atendimento divergente")
     ticket = db.scalar(select(Ticket).where(Ticket.tenant_id == tenant,
                        Ticket.conversation_id == c.id, Ticket.closed_at.is_(None)))
@@ -170,4 +172,7 @@ def consume(db, provider, receipt, value):
             data=data||jsonb_build_object('completion',jsonb_build_object('kind','sector_menu'))
         WHERE id=:receipt AND tenant=:tenant AND state='held'
     """), dict(receipt=receipt, tenant=tenant))
+    if bound is not None and changed and ticket.revision == 1 and reason == "Escolha do contato":
+        from app.services import sector_auto
+        sector_auto.stage(db, c, "away", receipt=receipt)
     return True

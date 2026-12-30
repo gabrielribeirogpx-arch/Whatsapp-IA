@@ -367,7 +367,8 @@ export default function CampaignWizard({
         provider_id: providerId,
         template_id: templateId,
         status: mode === "schedule" ? "scheduled" : "draft",
-        scheduled_at: mode === "schedule" ? scheduledAt : null,
+        scheduled_at: mode === "schedule" ? new Date(scheduledAt).toISOString() : null,
+        defer_schedule: mode === "schedule",
         metadata_json: {
           objective: goal,
           wizard_version: "enterprise_sprint_4",
@@ -405,7 +406,9 @@ export default function CampaignWizard({
           variable_mapping_payload: payloadMap,
         });
       const finalCampaign =
-        mode === "now" ? await startWhatsAppCampaign(created.id) : created;
+        mode === "draft" || created.status === "scheduled"
+          ? created
+          : await startWhatsAppCampaign(created.id);
       setToast({
         type: "success",
         message:

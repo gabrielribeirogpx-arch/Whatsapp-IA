@@ -1,0 +1,18 @@
+.panel :is(input, select, textarea, button, form, fieldset, details, summary, label, article) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.panel :is(input, select, textarea, button:not([class*="bg-"])) {
+  border-color: #64748b;
+}
+.panel :is(input, textarea)::placeholder { color: #475569; opacity: 1; }
+.panel :focus-visible {
+  outline: 3px solid #1e40af;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 3px white;
+  scroll-margin-block: 1rem;
+}
+.panel button:disabled { opacity: 1; color: #334155; background: #e2e8f0; }
+.panel dialog { margin: auto; width: min(26rem, 90vw); color: #0f172a; }
+.panel dialog::backdrop { background: rgb(15 23 42 / 60%); }

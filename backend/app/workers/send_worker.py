@@ -809,8 +809,14 @@ def send_whatsapp_message(*, message_data: dict[str, Any]) -> dict[str, str] | N
                   conversation_id=conversation_id, session_id=session_id, flow_id=flow_id,
                   flow_version_id=flow_version_id, current_node_id=node_id, message_sent=False)
 
-    lock_key = f"wa:send-lock:{tenant_id}:{phone}"
-    last_sent_key = f"wa:last-sent-seq:{tenant_id}:{phone}"
+    from app.services import inbox_lines
+    scope = f"{tenant_id}:{phone}"
+    if inbox_lines.selected(tenant_id):
+        if not (inbox_lines.ready() and conversation_id and message_data.get("provider_id") and message_data.get("send_operation_id")):
+            raise RuntimeError("line_inbox_dispatch_unverified")
+        scope = f"{tenant_id}:{payload_provider_id}:{conversation_id}"
+    lock_key = f"wa:send-lock:{scope}"
+    last_sent_key = f"wa:last-sent-seq:{scope}"
     lock_token = str(uuid.uuid4())
     redis_client = get_redis_client()
     lock_acquired = _acquire_send_lock(

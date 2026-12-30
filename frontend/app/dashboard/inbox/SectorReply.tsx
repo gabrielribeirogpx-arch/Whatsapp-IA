@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useId, useEffect, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api";
 
 type Props = { allowed: boolean; agent: string; ticket: { id: string; protocol: string; revision: number } };
@@ -23,6 +23,7 @@ const labels: Record<string, string> = {
 const terminal = new Set(["accepted", "sent", "delivered", "read", "failed", "superseded"]);
 
 export function SectorReply({ agent, ticket, allowed }: Props) {
+  const stateLabel = useId();
   const { protocol, revision, id } = ticket;
   const key = ["inbox", agent, protocol, revision].join("/");
   const [draft, setDraft] = useState("");
@@ -107,10 +108,10 @@ export function SectorReply({ agent, ticket, allowed }: Props) {
   return (
     <form className="grid gap-2 border-y py-3" onSubmit={e => { e.preventDefault(); void send(); }}>
       <label className="grid gap-1 text-sm">Resposta ao contato
-        <textarea className="rounded-lg border border-slate-300 p-3" rows={3} maxLength={4096}
+        <textarea aria-describedby={stateLabel} className="rounded-lg border border-slate-300 p-3" rows={3} maxLength={4096}
           disabled={locked || state === "registered"} value={draft} onChange={e => setDraft(e.target.value)} />
       </label>
-      <p role="status" className="text-sm text-slate-700">{labels[state]}</p>
+      <p id={stateLabel} role={["failed", "blocked", "unavailable", "unconfirmed"].includes(state) ? "alert" : "status"} aria-atomic="true" className="text-sm text-slate-700">{labels[state]}</p>
       <button className="rounded-lg bg-teal-800 px-4 py-2 text-white disabled:opacity-50"
         disabled={locked || (state !== "registered" && !draft.trim())}>{resume ? "Retomar resposta" : "Enviar resposta"}</button>
     </form>

@@ -1,11 +1,11 @@
-"""Human-only extractive assistance. No model, tools or outbound transport."""
+"""Reviewed extractive evidence. Contact use requires separate, explicit publication."""
 import hashlib
 import re
 from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
@@ -33,6 +33,7 @@ class Draft(Question):
 
 
 class Review(Question):
+    for_contact: StrictBool = False
     version: int = Field(gt=0)
     action: Literal["publish", "retire"]
 
@@ -90,7 +91,7 @@ def library(actor=Depends(curator), db: Session = Depends(get_db)):
     tenant = actor.tenant_id
     options = db.execute(chunks(tenant).order_by(KnowledgeChunk.created_at.desc(), KnowledgeChunk.id).limit(100))
     rows = db.execute(text("""
-        SELECT question, version, title, excerpt, expires_at, published_at, retired_at,
+        SELECT question, version, title, for_contact, excerpt, expires_at, published_at, retired_at,
                author, reviewer, retired_by, created_at, expires_at<=now() AS expired
         FROM inbox_guides WHERE tenant_id=:tenant ORDER BY created_at DESC LIMIT 100
     """), {"tenant": tenant}).mappings()
@@ -149,12 +150,15 @@ def review(body: Review, actor=Depends(curator), db: Session = Depends(get_db)):
         if guide.expired or guide.published_at:
             raise HTTPException(409, "Versão expirada ou já publicada")
         verified(db, tenant, guide)
+        if body.for_contact and (sensitive(guide.title) or sensitive(guide.excerpt) or sensitive(guide.question)):
+            raise HTTPException(409, "Revise o conteúdo antes de liberar ao contato")
+        params["contact"] = body.for_contact
         db.execute(text("""
             UPDATE inbox_guides SET retired_at=now(), retired_by=:actor
             WHERE tenant_id=:tenant AND topic=:topic AND retired_at IS NULL AND version<:version
         """), params)
         db.execute(text("""
-            UPDATE inbox_guides SET published_at=now(), reviewer=:actor
+            UPDATE inbox_guides SET published_at=now(), reviewer=:actor, for_contact=:contact
             WHERE tenant_id=:tenant AND topic=:topic AND version=:version
         """), params)
     else:
@@ -227,6 +231,13 @@ def ask(body: Inquiry, actor=Depends(inbox.operator), db: Session = Depends(get_
         if any(prior[k] != params[k] for k in ("decision", "topic", "version")):
             raise HTTPException(409, "Evidência mudou. Faça nova consulta.")
     else:
+        from app.services import contract_meter
+        if decision == "quoted" and contract_meter.required(db, tenant):
+            try:
+                contract_meter.reserve(db, tenant, "ai.guidance", body.operation, body.protocol,
+                                       conversation.inbox_provider, conversation.inbox_line)
+            except contract_meter.NoCapacity:
+                raise HTTPException(409, "Sem saldo para orientação. Continue o atendimento humano.") from None
         db.execute(text("""
             INSERT INTO inbox_consultations(tenant_id,operation_id,actor,protocol,revision,fingerprint,
                                             decision,topic,version)
