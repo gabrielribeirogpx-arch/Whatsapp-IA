@@ -47,7 +47,7 @@ def next_slot(calendar: Calendar, instant: datetime, wait_minutes: int):
     return None
 
 
-def annotate(tickets, sectors, instant):
+def annotate(tickets, sectors, instant, *, ranks=None):
     # The SQL order (queued_at, protocol) is the tie breaker within each queue.
     pending = Counter()
     busy = Counter(t["sector"] for t in tickets if t["owner"])
@@ -58,7 +58,7 @@ def annotate(tickets, sectors, instant):
         t["position"] = None
         if not t["owner"]:
             pending[key] += 1
-            t["position"] = pending[key]
+            t["position"] = ranks[t["protocol"]][0] if ranks is not None else pending[key]
         if key not in calendars:
             continue
         cal = calendars[key]
@@ -66,7 +66,8 @@ def annotate(tickets, sectors, instant):
         t["outside"] = outside
         if t["position"]:
             # One service slot per active ticket and per earlier pending ticket.
-            wait = cal.minutes * (busy[key] + t["position"] - 1)
+            occupied = ranks[t["protocol"]][1] if ranks is not None else busy[key]
+            wait = cal.minutes * (occupied + t["position"] - 1)
             t["estimate"] = next_slot(cal, instant, wait)
             if outside:
                 t["preview"] = f"{cal.away} Protocolo {t['protocol']}."

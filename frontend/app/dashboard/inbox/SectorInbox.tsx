@@ -1,21 +1,39 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import styles from "./InboxAccess.module.css";
+import { useId, useEffect, useRef, useState } from "react";
 import { SectorCalendar, type Hours } from "./SectorCalendar";
 import { ContactPolicy, type Policy } from "./ContactPolicy";
 import { Curation, Guidance } from "./Guidance";
 import { SurveyReport } from "./SurveyReport";
+import { ContractUsage } from "./ContractUsage";
+import { SiaDemo } from "./SiaDemo";
+import { PersonTimeline } from "./PersonTimeline";
 import { SectorMenu, type Menu } from "./SectorMenu";
 import { SectorNotice } from "./SectorNotice";
 import { SectorReply } from "./SectorReply";
 import { apiFetch, getMessagesByConversation, listWorkspaceUsers } from "@/lib/api";
 import type { Message, WorkspaceUser } from "@/lib/types";
 
-type Item = { id: string; name: string };
+type Item = { id: string; name: string; line?: string | null };
 type Ticket = Item & {
-  position: number | null; outside?: boolean; estimate?: string | null; preview?: string;
+  guidance?: string; position: number | null; outside?: boolean; estimate?: string | null; preview?: string;
   sector: string; protocol: string; revision: number; owner: string | null };
-type Board = { menu_enabled: boolean; menu: Menu | null; notices_enabled: boolean; calendars: Record<string, Hours>; teams: Record<string, string[]>; agent: string; manage: boolean; sectors: Item[]; triage: Item[]; tickets: Ticket[] };
+type Board = { page: number; more: boolean; person_history: boolean; sia_enabled: boolean; meter_enabled: boolean; menu_enabled: boolean; menu: Menu | null; notices_enabled: boolean; calendars: Record<string, Hours>; teams: Record<string, string[]>; agent: string; manage: boolean; sectors: Item[]; triage: Item[]; tickets: Ticket[] };
+const guidanceState: Record<string, string> = {
+  authentication_required: "Confirme a identidade antes de tratar dados pessoais.",
+  no_evidence: "Sem fonte aprovada. Atenda pessoalmente.",
+  internal_only: "Orientação interna. O contato precisa de atendimento.",
+  no_consent: "Sem autorização para resposta automática.",
+  quoted: "Trecho reservado. Envio ainda não confirmado.",
+  blocked: "Resposta suspensa. Verifique o histórico.",
+  reconciling: "Envio em conciliação. Não repita a resposta.",
+  accepted: "Resposta aceita pelo provedor. Entrega pendente.",
+  sent: "Resposta enviada. Entrega pendente.",
+  delivered: "Resposta institucional entregue.",
+  read: "Resposta institucional lida.",
+  failed: "Falha na entrega. Confira o histórico.",
+};
 const labels = { menu: "Escolha pelo menu", open: "Entrada", claim: "Atendimento assumido", transfer: "Transferência", close: "Encerramento" };
 type Movement = { revision: number; sector: string; kind: keyof typeof labels; reason?: string; at: string };
 const field = "min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm";
@@ -41,11 +59,26 @@ export default function SectorInbox() {
   const generation = useRef(0);
 
   const panel = useRef<HTMLElement>(null);
+  const detailsHeading = useRef<HTMLHeadingElement>(null);
+  const alert = useRef<HTMLParagraphElement>(null);
+  const listButton = useRef<HTMLButtonElement | null>(null);
+  const focusDetails = useRef(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const title = useId();
+  const prompt = useId();
+  useEffect(() => {
+    if (busy) return;
+    if (error) alert.current?.focus();
+    else if (focusDetails.current) (detailsHeading.current ?? listButton.current)?.focus();
+    focusDetails.current = false;
+  }, [busy, error, view]);
   const polling = useRef(false);
 
-  async function refresh(mutation?: () => Promise<unknown>, selected?: Ticket, background = false) {
+  async function refresh(mutation?: () => Promise<unknown>, selected?: Ticket, background = false, page = board?.page ?? 1, sector = filter) {
     const id = ++generation.current;
     if (!background) {
+      focusDetails.current = !!selected;
       setBusy(true);
       setNotice("");
       setView(undefined);
@@ -53,7 +86,7 @@ export default function SectorInbox() {
     setError("");
     try {
       if (mutation) await mutation();
-      const next = await request<Board>("sectors");
+      const next = await request<Board>("sectors?page=" + page + (sector ? "&sector=" + encodeURIComponent(sector) : ""));
       const ticket = next.tickets.find(t => t.protocol === selected?.protocol);
       const users = next.manage ? (background ? team : await listWorkspaceUsers()) : [];
       const details = ticket && {
@@ -110,7 +143,7 @@ export default function SectorInbox() {
       try {
         const result = await request<{ preview: string | null }>("tickets/" + ticket.protocol + "/survey");
         if (result.preview) setClosed({ ...ticket, revision: receipt.revision });
-        setNotice(result.preview ? "Protocolo encerrado. Prévia sem envio · " + result.preview
+        setNotice(result.preview ? "Protocolo encerrado. Confira o estado do convite · " + result.preview
           : "Protocolo encerrado. Pesquisa indisponível.");
       } catch {
         setNotice("Protocolo encerrado. Não foi possível consultar a pesquisa.");
@@ -127,9 +160,9 @@ export default function SectorInbox() {
   const tickets = board?.tickets.filter(t => !filter || t.sector === filter) ?? [];
   const ticket = view?.ticket;
   return (
-    <section ref={panel} className="h-full overflow-y-auto bg-slate-50 p-4 text-slate-900 md:p-8" aria-busy={busy}>
-      <header className="mb-5 flex items-center justify-between gap-3">
-        <h1 className="text-xl font-semibold">Filas de atendimento</h1>
+    <section ref={panel} data-inbox-a11y aria-labelledby={title} className={styles.panel + " h-full overflow-y-auto bg-slate-50 p-4 text-slate-900 md:p-8"}>
+      <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
+        <h1 id={title} className="text-xl font-semibold">Filas de atendimento</h1>
         <button className={field} disabled={busy} onClick={() => refresh()}>Atualizar</button>
       </header>
       {closed && board?.notices_enabled && <div className="rounded-lg border bg-white p-3">
@@ -138,9 +171,12 @@ export default function SectorInbox() {
         <button className={field} onClick={() => setClosed(undefined)}>Dispensar</button>
       </div>}
       {notice && <p role="status">{notice}</p>}
-      {error && <p role="alert" className="text-red-800">{error}</p>}
-      {busy && <p role="status">Atualizando…</p>}
-      {board && <fieldset disabled={busy} className="min-w-0 space-y-4">
+      {error && <p role="alert" ref={alert} tabIndex={-1} className="text-red-800">{error}</p>}
+      <p role="status" aria-atomic="true">{busy ? "Atualizando…" : ""}</p>
+      {board && <fieldset aria-busy={busy} disabled={busy} className="min-w-0 space-y-4">
+        <legend className="sr-only">Atendimentos por setor</legend>
+        {board.meter_enabled && <ContractUsage />}
+        {board.sia_enabled && <SiaDemo key={board.agent} />}
         {board.manage && <Curation />}
         {board.manage && board.menu && <SectorMenu key={board.menu.revision} menu={board.menu}
           sectors={board.sectors} onRefresh={() => refresh()} />}
@@ -198,28 +234,36 @@ export default function SectorInbox() {
                   method: "PUT", body: JSON.stringify(hours),
                 });
                 if (!result.ok) throw new Error(String(result.status));
-                setNotice("Expediente salvo. Prévia sem envio automático.");
+                setNotice("Expediente salvo. A automação depende da autorização do setor e do contato.");
               });
             }} />}
           {board.triage.map(c => <form key={c.id} className="flex flex-wrap items-center gap-2 border-t py-3"
             onSubmit={e => { e.preventDefault(); move(c, "open", new FormData(e.currentTarget)); }}>
-            <strong className="mr-auto">{c.name}</strong>{destinations()}
+            <strong className="mr-auto">{c.name}{c.line && " · Linha " + c.line}</strong>{destinations()}
             <button className={button}>Abrir atendimento humano</button>
           </form>)}
         </details>}
         <div className="grid gap-4 lg:grid-cols-2">
           <div className="min-w-0 space-y-2">
             <select className={field} aria-label="Filtrar por setor" value={filter}
-              onChange={e => { setFilter(e.target.value); setView(undefined); }}>
+              onChange={e => { setFilter(e.target.value); void refresh(undefined, undefined, false, 1, e.target.value); }}>
               <option value="">Todos os setores</option>
               {board.sectors.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
             </select>
+            <nav className="flex flex-wrap gap-2 items-center" aria-label="Páginas de atendimentos">
+              <button className={field} disabled={busy || board.page <= 1}
+                onClick={() => refresh(undefined, undefined, false, board.page-1)}>Página anterior</button>
+              <span role="status">Página {board.page}</span>
+              <button className={field} disabled={busy || !board.more}
+                onClick={() => refresh(undefined, undefined, false, board.page+1)}>Próxima página</button>
+            </nav>
             {!tickets.length && <p>Não há atendimentos visíveis nesta fila.</p>}
-            {tickets.map(t => <button key={t.protocol} onClick={() => refresh(undefined, t)}
+            {tickets.map(t => <button key={t.protocol} onClick={e => { listButton.current = e.currentTarget; void refresh(undefined, t); }}
               aria-pressed={t.protocol === ticket?.protocol}
               className="block w-full rounded-xl border bg-white p-4 text-left aria-pressed:border-teal-700">
-              <strong>{t.name}</strong> · {name(t.sector)}
+              <strong>{t.name}</strong>{t.line && " · Linha " + t.line} · {name(t.sector)}
               <p className="text-sm text-teal-800">{!t.owner ? "Aguardando" : t.owner === board.agent ? "Com você" : "Em atendimento"}</p>
+              {t.guidance && <p className="text-sm font-medium">{guidanceState[t.guidance] ?? "Revisão humana necessária."}</p>}
               {t.position && <p className="text-sm">Posição {t.position}
                 {t.estimate && " · Início estimado em " + new Date(t.estimate).toLocaleString("pt-BR", {
                   timeZone: "America/Sao_Paulo", dateStyle: "short", timeStyle: "short",
@@ -228,9 +272,11 @@ export default function SectorInbox() {
             </button>)}
           </div>
           {ticket && view && <article key={ticket.protocol + "/" + ticket.revision} className="min-w-0 space-y-4 rounded-xl border bg-white p-4">
-            <h2 className="font-semibold">{ticket.name}</h2>
+            <h2 ref={detailsHeading} tabIndex={-1} className="font-semibold">{ticket.name}{ticket.line && " · Linha " + ticket.line}</h2>
+            <button className={field} onClick={() => listButton.current?.focus()}>Voltar à fila</button>
             <p className="break-all text-sm">Protocolo {ticket.protocol}</p>
             <ContactPolicy policy={view.policy} />
+            {board.person_history && ticket.line && <PersonTimeline protocol={ticket.protocol} line={ticket.line} />}
             {board.notices_enabled && board.menu_enabled && !ticket.owner && view.policy.allowed &&
               <SectorNotice key={ticket.protocol + "/menu"} kind="menu" ticket={ticket} />}
             {board.notices_enabled && !ticket.owner && ticket.preview && view.policy.allowed &&
@@ -239,7 +285,7 @@ export default function SectorInbox() {
               <SectorNotice key={ticket.protocol + "/resume"} kind="resume" ticket={ticket} />}
             {ticket.outside && <aside className="rounded-lg bg-amber-50 p-3 text-sm">
               <strong>Fora do expediente</strong>
-              {ticket.preview && view.policy.allowed && <p>Prévia sem envio · {ticket.preview}</p>}
+              {ticket.preview && view.policy.allowed && <p>Texto previsto · {ticket.preview}</p>}
             </aside>}
             {view.messages.map(m => <p key={m.id} className="whitespace-pre-wrap break-words">{m.content || m.caption || "Anexo"}</p>)}
             <h3 className="border-t pt-3 font-medium">Histórico do atendimento</h3>
@@ -255,10 +301,23 @@ export default function SectorInbox() {
                 e.preventDefault(); move(ticket, "transfer", new FormData(e.currentTarget));
               }}>
                 {destinations(ticket.sector)}
-                <textarea aria-label="Motivo" className={field} name="reason" placeholder="Motivo da transferência" required maxLength={400} />
+                <textarea aria-label="Motivo da transferência" className={field} name="reason" placeholder="Motivo da transferência" required maxLength={400} />
                 <button className={button}>Transferir</button>
               </form>
-              <button className={field} onClick={() => move(ticket, "close")}>Encerrar protocolo e manter atendimento humano</button>
+              <button ref={closeButton} className={field} aria-haspopup="dialog"
+                onClick={() => dialog.current?.showModal()}>Encerrar protocolo e manter atendimento humano</button>
+              <dialog ref={dialog} aria-labelledby={prompt} onClose={() => closeButton.current?.focus()}
+                className="rounded-xl bg-white p-6 shadow-xl">
+                <h3 id={prompt} className="font-semibold">Encerrar este protocolo?</h3>
+                <p className="my-4 break-words">{ticket.name} · {ticket.protocol}. O atendimento continua humano.</p>
+                <div className="flex flex-wrap gap-3">
+                  <button type="button" className={field} onClick={() => dialog.current?.close()}>Cancelar</button>
+                  <button type="button" className={button} onClick={() => {
+                    dialog.current?.close();
+                    move(ticket, "close");
+                  }}>Confirmar encerramento</button>
+                </div>
+              </dialog>
             </>}
           </article>}
         </div>

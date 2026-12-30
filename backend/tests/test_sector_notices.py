@@ -48,7 +48,7 @@ def test_uncertainty_survives_reservation_expiry():
 def test_changed_binding_prevents_dispatch(monkeypatch, field):
     from types import SimpleNamespace
     from fastapi import HTTPException
-    row = SimpleNamespace(state=None, fresh=True, superseded_at=None, tenant_id="a", protocol="b",
+    row = SimpleNamespace(automatic=False, state=None, fresh=True, superseded_at=None, tenant_id="a", protocol="b",
                           actor_id="c", kind="away", revision=1, provider_id="p", line="l", account="w",
                           destination="d", permission=17, conversation_id="x", sector_id="s", content_hash="h")
     scope = dict(tenant="a", provider="p", line="l", account="w", phone="d")

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { apiFetch } from "@/lib/api";
 
-type Guide = { question: string; excerpt: string; version: number; title: string; expired: boolean; published_at?: string; retired_at?: string };
+type Guide = { for_contact: boolean; question: string; excerpt: string; version: number; title: string; expired: boolean; published_at?: string; retired_at?: string };
 type Library = {
   chunks: { id: string; index: number; title: string; content: string }[];
   guides: Guide[];
@@ -76,10 +76,17 @@ export function Curation() {
       {data.guides.map(g => <article key={g.question + "/" + g.version} className="space-y-2 break-words border-t py-3">
         <strong>{g.question} · v{g.version}</strong>
         <p>{g.excerpt}</p>
-        <p>{g.title} · {g.retired_at ? "Retirada" : g.expired ? "Expirada" : g.published_at ? "Publicada" : "Em revisão"}</p>
+        <p>{g.title} · {g.retired_at ? "Retirada" : g.expired ? "Expirada" : g.published_at ? (g.for_contact ? "Publicada também para resposta ao contato" : "Publicada para uso interno") : "Em revisão"}</p>
         {!g.retired_at && <>
-          {!g.expired && !g.published_at && <button type="button" className={action} onClick={() =>
-            update("/review", { action: "publish", question: g.question, version: g.version })}>Aprovar e publicar</button>}
+          {!g.expired && !g.published_at && <form className="space-y-2" onSubmit={event => {
+            event.preventDefault();
+            const form = new FormData(event.currentTarget);
+            void update("/review", { action: "publish", question: g.question, version: g.version,
+              for_contact: form.has("contact") });
+          }}>
+            <label className="block"><input type="checkbox" name="contact" /> Autorizo que o contato receba automaticamente este trecho e o título da fonte nos setores habilitados.</label>
+            <button className={action}>Aprovar e publicar</button>
+          </form>}
           <button type="button" className={field} onClick={() =>
             update("/review", { action: "retire", question: g.question, version: g.version })}>Retirar versão</button>
         </>}
@@ -122,7 +129,7 @@ export function Guidance({ protocol, revision }: { protocol: string; revision: n
     {failed && <p role="alert">Atualize o atendimento antes de consultar novamente.</p>}
     {cite && <blockquote className="break-words" role="status">{result?.answer}
       <footer className="mt-2 font-medium">{cite.title} · trecho {cite.chunk} · v{cite.version} · validade até {new Date(cite.expires_at).toLocaleString("pt-BR")}</footer>
-      <p>Confira antes de responder. Nenhum envio automático.</p>
+      <p>Confira antes de responder. Esta consulta não envia mensagens.</p>
     </blockquote>}
     {result && !cite && <p role="status">{messages[result.decision]} Continue com atendimento humano ou transfira ao setor responsável.</p>}
   </details>;

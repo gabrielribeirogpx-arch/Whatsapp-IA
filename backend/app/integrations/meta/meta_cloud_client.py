@@ -93,7 +93,7 @@ class MetaCloudClient:
                 record_success(circuit_key)
                 return data
             except (httpx.TimeoutException, httpx.TransportError) as exc:
-                if operation or attempt == 3:
+                if operation or context.get("single_attempt") or attempt == 3:
                     logger.error(
                         "[META API ERROR] transport tenant_id=%s provider_id=%s template_id=%s graph_endpoint=%s phone_number_id=%s status_code=%s token_hash=%s token_length=%s detail=%s",
                         context.get("tenant_id"),

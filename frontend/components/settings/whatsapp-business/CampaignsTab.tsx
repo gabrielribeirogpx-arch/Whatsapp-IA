@@ -574,7 +574,7 @@ export default function CampaignsTab({ standalone = false }: CampaignsTabProps) 
     if (sendMode !== 'draft' && recipientsCount === 0) { setToast({ type: 'error', message: 'Audiência vazia. Adicione destinatários antes do envio.' }); return; }
     setCreatingCampaign(true);
     try {
-    const created = await createWhatsAppCampaign({ name, provider_id: providerId, template_id: templateId, status: sendMode === 'schedule' ? 'scheduled' : 'draft', scheduled_at: sendMode === 'schedule' ? scheduledAt : null, metadata_json: { objective: campaignObjective } });
+    const created = await createWhatsAppCampaign({ name, provider_id: providerId, template_id: templateId, status: sendMode === 'schedule' ? 'scheduled' : 'draft', scheduled_at: sendMode === 'schedule' ? new Date(scheduledAt).toISOString() : null, defer_schedule: sendMode === 'schedule', metadata_json: { objective: campaignObjective } });
     const leads = parseLeads();
     if (recipientMode === 'csv' && leads.length) {
       await importWhatsAppCampaignRecipients(
@@ -605,7 +605,7 @@ export default function CampaignsTab({ standalone = false }: CampaignsTabProps) 
     setTemplateId('');
     setLeadsText('');
     setShowCreate(false);
-    if (sendMode === 'now') await startWhatsAppCampaign(created.id);
+    if (sendMode !== 'draft' && created.status !== 'scheduled') await startWhatsAppCampaign(created.id);
     setToast({ type: 'success', message: sendMode === 'draft' ? 'Rascunho criado.' : sendMode === 'schedule' ? 'Campanha agendada.' : 'Campanha criada e iniciada.' });
     await refresh();
     } catch (error) {

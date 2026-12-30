@@ -296,3 +296,23 @@ def test_contact_movement_readable_without_active_menu_only_by_queue_member(pilo
     assert len(result) == 1 and result[0]["kind"] == "menu" and result[0]["actor"] is None
     for i in (3, 4):
         p.call(i, url, code=404)
+
+
+def test_sector_inbox_pages_authorized_rows_preserving_rank(pilot):
+    p = pilot
+    tenant = p.users[1].tenant_id
+    with Session(p.engine) as db:
+        for n in range(102):
+            cid = uuid4()
+            db.add(Conversation(id=cid,tenant_id=tenant,phone_number=f"551199900{n:04}",mode="human"))
+            db.add(Ticket(tenant_id=tenant,conversation_id=cid,sector_id=UUID(p.a)))
+        db.commit()
+    first = p.call(1, BOARD+"?page=1")
+    last = p.call(1, BOARD+"?page=2&sector="+p.a)
+    assert first["more"] and not last["more"]
+    rows = first["tickets"] + last["tickets"]
+    assert [r["position"] for r in rows] == list(range(1,103))
+    assert len({r["protocol"] for r in rows}) == 102
+    assert not p.call(3,BOARD+"?page=1&sector="+p.a)["tickets"]
+    assert not p.call(4,BOARD+"?page=1&sector="+p.a)["tickets"]
+    p.call(1,BOARD+"?page=0",code=422)

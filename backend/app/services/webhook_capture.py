@@ -207,6 +207,10 @@ def _capture(raw, signature, route):
                     ON CONFLICT (tenant,line,kind,external_id) DO NOTHING RETURNING id
                 """), {**params,"data":json.dumps(data),"state":"held"}).first()
                 if row is not None:
+                    if kind == "message":
+                        from app.services import inbox_lines
+                        if inbox_lines.consume(db, owner, row.id, json.loads(projected)["entry"][0]["changes"][0]["value"]):
+                            continue
                     if kind == "message" and os.getenv("WAZZA_SECTOR_INBOX") == "1":
                         from app.services import sector_survey, sector_menu
                         value = json.loads(projected)["entry"][0]["changes"][0]["value"]
@@ -280,12 +284,15 @@ def release_text(receipt_id: int) -> str:
         receipt = guard.execute(text("""
             SELECT tenant,line,kind,data,state,external_id FROM whatsapp_ingress.receipt WHERE id=:id
         """), {"id": receipt_id}).mappings().one()
+        from app.services import inbox_lines
+        if receipt["data"].get("line_hold") or (inbox_lines.selected(receipt["tenant"]) and receipt["state"] != "done"):
+            return "line_reconciliation"
         from app.services.receipt_text_turn import reconcile
         if receipt["state"] == "unknown" and receipt["data"].get("v2_turn"):
             return "done" if reconcile(guard, receipt_id) else "awaiting_operation"
         if receipt["state"] == "done" and receipt["data"].get("v2_turn"):
             return "done"
-        if receipt["state"] == "done" and receipt["data"].get("completion", {}).get("kind") in ("human_inbox_v1", "v2_no_restart", "sector_survey", "sector_menu"):
+        if receipt["state"] == "done" and receipt["data"].get("completion", {}).get("kind") in ("human_inbox_v1", "v2_no_restart", "sector_survey", "sector_menu", "line_inbox"):
             return "done"
         from app.services import text_checkpoint as checkpoint
         phase = receipt["data"].get("v2_phase")

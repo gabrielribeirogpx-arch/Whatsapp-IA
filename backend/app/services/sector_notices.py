@@ -14,7 +14,7 @@ from app.integrations.meta.meta_cloud_client import MetaCloudClient
 from app.models import Conversation, TenantWhatsAppProvider
 from app.models.inbox_sector import Movement, Sector, Ticket, now
 from app.models.whatsapp_message_template import WhatsAppMessageTemplate
-from app.services import dispatch_authority, inbox_intent, queue, sector_calendar, sector_policy, sector_survey
+from app.services import contract_meter, dispatch_authority, inbox_intent, queue, sector_calendar, sector_policy, sector_survey
 from app.services.whatsapp_message_service import resolve_active_meta_provider_credentials
 
 
@@ -90,13 +90,13 @@ def plan(db, tenant, protocol, actor, kind, revision):
     require(c.assigned_user_id == (actor if kind == "resume" else None))
     db.scalars(select(TenantWhatsAppProvider).where(TenantWhatsAppProvider.tenant_id == tenant)
                .with_for_update(read=True).limit(2)).all()
-    scope = sector_policy.resolve(db, tenant, c.phone_number)
+    scope = sector_policy.resolve(db, tenant, c.phone_number, c.id)
     require(scope)
     sector_policy.serialize(db, scope)
     last = sector_policy.latest(db, scope)
     stamp = sector_policy.utc_seconds()
     require(last and last <= stamp and sector_policy.window(last, stamp) == (kind != "resume"))
-    grant = sector_policy.grant(db, scope, "service" if kind in ("away", "menu") else kind)
+    grant = sector_policy.grant(db, scope, "service" if kind in ("away", "menu", "guide") else kind)
     require(grant)
     template = None
     payload = {"messaging_product": "whatsapp", "to": c.phone_number}
@@ -121,6 +121,9 @@ def plan(db, tenant, protocol, actor, kind, revision):
                 Ticket.tenant_id == tenant, Ticket.conversation_id == c.id,
                 Ticket.protocol != protocol, Ticket.queued_at >= ticket.closed_at)))
             content = sector_survey.preview(db, ticket, c.phone_number)
+        elif kind == "guide":
+            from app.services.sector_auto import quotation
+            content = quotation(db, ticket, c, actor, scope)
         elif kind == "menu":
             from app.services import sector_menu
             require(sector_menu.enabled())
@@ -149,6 +152,7 @@ def credentials(db, tenant, config):
 def read(db, operation):
     return db.execute(text("""
         SELECT n.*, o.provider_id, o.conversation_id, o.line, o.superseded_at,
+               EXISTS(SELECT 1 FROM inbox_auto_turns x WHERE x.operation=n.operation_id) AS automatic,
                n.created_at > clock_timestamp()-interval '10 minutes' AS fresh,
                a.state, a.delivery_state
         FROM inbox_notices n JOIN whatsapp_dispatch_origin o USING(operation_id,tenant_id)
@@ -171,6 +175,9 @@ def validate(db, row):
     require(row and not terminal(row))
     config = plan(db, row.tenant_id, row.protocol, row.actor_id, row.kind, row.revision)
     scope = config["scope"]
+    if row.automatic or row.kind == "guide":
+        from app.services.sector_auto import authorized
+        require(row.automatic and authorized(db, row.tenant_id, scope, row, row.actor_id, row.kind))
     require((row.tenant_id, row.provider_id, row.line, row.account, row.destination, row.permission,
              row.conversation_id, row.sector_id, row.content_hash) ==
             (scope["tenant"], scope["provider"], scope["line"], scope["account"], scope["phone"], config["permission"],
@@ -178,7 +185,7 @@ def validate(db, row):
     return config
 
 
-def reserve(db, tenant, actor, protocol, revision, kind, *, enqueue):
+def reserve(db, tenant, actor, protocol, revision, kind, *, enqueue, stage_only=False):
     if not enabled():
         raise HTTPException(404, "Avisos inativos")
     db.execute(text("SET LOCAL lock_timeout='3s'"))
@@ -211,7 +218,10 @@ def reserve(db, tenant, actor, protocol, revision, kind, *, enqueue):
             VALUES(:op,:tenant,:protocol,:revision,:sector,:actor,:kind,:grant,:phone,:account,:digest)
         """), args)
         audit(db, operation, "reserved")
+        if stage_only:
+            return operation
         db.commit()
+    require(not stage_only)
     inbox_intent.lock_intent(db, operation)
     row = read(db, operation)
     require(row and row.actor_id == actor and row.revision == revision)
@@ -227,6 +237,10 @@ def reserve(db, tenant, actor, protocol, revision, kind, *, enqueue):
                 audit(db, operation, state)
         except Exception:
             state = "unconfirmed"
+    if not state and db.scalar(text("""
+        SELECT event FROM inbox_notice_events WHERE operation_id=:op ORDER BY id DESC LIMIT 1
+    """), {"op": operation}) == "contract_blocked":
+        state = "contract_blocked"
     db.commit()
     return {"operation": operation, "state": state or "registered"}
 
@@ -262,6 +276,10 @@ def deliver(operation):
         client = MetaCloudClient(auth["token"])
         asyncio.run(client.post("/" + auth["phone_number_id"] + "/messages",
                                 payload=config["payload"], context=context))
+    except contract_meter.NoCapacity:
+        with SessionLocal.begin() as db:
+            audit(db, operation, "contract_blocked")
+        return
     except Exception:
         # A committed transport claim, not the RQ result, determines replay safety.
         with SessionLocal.begin() as db:

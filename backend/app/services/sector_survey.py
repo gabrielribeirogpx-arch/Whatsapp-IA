@@ -10,10 +10,10 @@ from app.services import sector_policy as policy
 from app.services.sector_calendar import LOCAL
 
 
-def permission(db, tenant, phone):
+def permission(db, tenant, phone, conversation):
     if os.getenv("WAZZA_WEBHOOK_CAPTURE_MODE") != "hold":
         return None
-    params = policy.resolve(db, tenant, phone)
+    params = policy.resolve(db, tenant, phone, conversation)
     if not params:
         return None
     policy.serialize(db, params)
@@ -23,7 +23,7 @@ def permission(db, tenant, phone):
 
 
 def close(db, ticket, phone):
-    grant = permission(db, ticket.tenant_id, phone)
+    grant = permission(db, ticket.tenant_id, phone, ticket.conversation_id)
     if grant:
         db.execute(text("""
             INSERT INTO inbox_surveys (tenant_id,protocol,permission)
@@ -32,7 +32,7 @@ def close(db, ticket, phone):
 
 
 def preview(db, ticket, phone):
-    grant = permission(db, ticket.tenant_id, phone)
+    grant = permission(db, ticket.tenant_id, phone, ticket.conversation_id)
     if not grant:
         return None
     survey = db.execute(text("""
@@ -77,7 +77,9 @@ def consume(db, provider, receipt, value):
     policy.record(db, provider, receipt, value)
     if score is not None:
         phone = value["messages"][0].get("from")
-        if isinstance(phone, str) and policy.resolve(db, provider.tenant_id, phone):
+        conv = db.scalar(text("SELECT conversation_id FROM inbox_tickets WHERE tenant_id=:tenant AND protocol=:protocol"),
+                         dict(tenant=provider.tenant_id, protocol=protocol))
+        if isinstance(phone, str) and policy.resolve(db, provider.tenant_id, phone, conv) == policy.scope(provider, phone):
             params = policy.scope(provider, phone)
             grant = policy.grant(db, params, "survey")
             if grant:
