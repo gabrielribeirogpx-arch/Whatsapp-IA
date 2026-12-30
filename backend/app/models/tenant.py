@@ -1,7 +1,7 @@
 from datetime import datetime
 import uuid
 
-from sqlalchemy import CheckConstraint, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, CheckConstraint, Float, ForeignKey, Integer, String, Text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -16,6 +16,7 @@ DEFAULT_SYSTEM_PROMPT = "Você é um assistente de vendas altamente persuasivo, 
 
 class Tenant(Base):
     __tablename__ = "tenants"
+    mfa_required: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     __table_args__ = (
         CheckConstraint("ai_mode IN ('atendente', 'vendedor')", name="ck_tenants_ai_mode"),
         CheckConstraint("workspace_profile IN ('private_sales', 'government')", name="ck_tenants_workspace_profile"),

@@ -13,6 +13,10 @@ def freeze(db, tenant, provider, line, conversation, payload, author):
     providers = db.execute(select(TenantWhatsAppProvider.id, TenantWhatsAppProvider.phone_number_id)
                            .where(TenantWhatsAppProvider.tenant_id == tenant)
                            .with_for_update(read=True)).all()
+    from app.services import inbox_lines
+    if inbox_lines.selected(tenant):
+        owner = inbox_lines.binding(db, tenant, conversation, payload["to"])
+        providers = [owner] if owner else []
     if len(providers) != 1 or str(providers[0].id) != str(provider) or providers[0].phone_number_id != line:
         return None, "history_account_ambiguous"
     if not conversation:

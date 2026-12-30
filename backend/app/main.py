@@ -24,7 +24,7 @@ import app.models  # noqa: F401
 
 from app.routers import webhook
 from app.routers import chat as conversations
-from app.routers import auth, product_analytics
+from app.routers import auth, mfa, product_analytics
 from app.routers import products
 from app.routers import knowledge
 from app.routers import leads
@@ -47,6 +47,7 @@ from app.routers import integration_connections, google_calendar_integration, gm
 from app.routers import billing
 from app.routers import marketplace
 from app.middleware.tenant_context import TenantContextMiddleware
+from app.observability.readiness import HTTPFailureEvents, router as readiness_router
 from app.api.debug import router as debug_router
 from app.api.flow_runtime import router as flow_runtime_router
 from app.api.whatsapp_webhook import router as whatsapp_webhook_router
@@ -148,6 +149,8 @@ app.add_middleware(
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request: Request, exc: RequestValidationError):
     logger.info("event=request_validation_failed path=%s", request.url.path)
+    if request.url.path == "/api/login" or request.url.path.startswith("/api/mfa"):
+        return JSONResponse(status_code=422, content={"detail": "Confira os campos de autenticação"})
     if request.url.path == "/api/register":
         first_error = exc.errors()[0] if exc.errors() else {}
         location = first_error.get("loc", [])
@@ -185,6 +188,7 @@ preflight_handler = options_handler
 
 # ✅ ROUTES
 app.include_router(auth.router, prefix="/api")
+app.include_router(mfa.router, prefix="/api")
 app.include_router(product_analytics.router, prefix="/api")
 app.include_router(product_analytics.admin_router, prefix="/api")
 app.include_router(conversations.router, prefix="/api")
@@ -238,6 +242,10 @@ app.include_router(runtime_health_router, prefix="/api")
 app.include_router(runtime_metrics_router, prefix="/api")
 app.include_router(runtime_flow_debug_router)
 app.include_router(debugger_router)
+
+
+app.add_middleware(HTTPFailureEvents)
+app.include_router(readiness_router)
 
 
 # ✅ HEALTH

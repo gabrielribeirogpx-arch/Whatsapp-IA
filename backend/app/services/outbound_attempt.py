@@ -60,7 +60,9 @@ def claim(tenant_id, operation_id):
             WHERE tenant_id=:tenant AND operation_id=:operation AND state='ready'
               AND history_hold_reason IS NULL RETURNING operation_id
         """), dict(tenant=tenant_id, operation=operation_id)).first()
-        from app.services import inbox_wait
+        from app.services import contract_meter, inbox_wait
+        if row:
+            contract_meter.claim(db, tenant_id, operation_id)
         if row and inbox_wait.enabled():
             db.execute(text("""UPDATE whatsapp_ingress.receipt SET state='done',data=NULL
                        WHERE tenant=:tenant AND external_id=CAST(:op AS text)

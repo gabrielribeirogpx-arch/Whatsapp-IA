@@ -13,7 +13,8 @@ from app.flow_v2.node_executors import calculate_typing_delay_seconds
 from app.services.conversation_mode_service import set_conversation_mode
 from app.flow_v2.contracts import FlowV2EventType, FlowV2SessionStatus, RuntimeInput
 from app.flow_v2.delay_worker import FlowV2DelayWorker
-from app.flow_v2.executor import FlowV2Executor
+from app.flow_v2.executor import FlowV2ExecutionError, FlowV2Executor
+from app.flow_v2.publisher import FlowV2Publisher
 from app.flow_v2.snapshot import FlowV2Snapshot, canonical_hash
 from app.flow_v2.transition_resolver import FlowV2TransitionError
 from app.flow_v2.executors.base_executor import NodeExecutionResult
@@ -94,11 +95,11 @@ class _FakeResult:
 
 
 class _FakeSession:
-    def __init__(self, tenant_id, flow_version_id):
+    def __init__(self, tenant_id, flow_version_id, start_node_id):
         self.id = uuid.uuid4()
         self.tenant_id = tenant_id
         self.flow_version_id = flow_version_id
-        self.current_node_id = "start"
+        self.current_node_id = start_node_id
         self.external_user_id = "whatsapp:+5511999999999"
         self.contact_id = None
         self.conversation_id = None
@@ -177,7 +178,7 @@ def _snapshot(raw_snapshot, tenant_id=None, flow_version_id=None):
 def _executor(raw_snapshot):
     snapshot = _snapshot(raw_snapshot)
     event_store = _FakeEventStore()
-    session = _FakeSession(snapshot.tenant_id, snapshot.flow_version_id)
+    session = _FakeSession(snapshot.tenant_id, snapshot.flow_version_id, snapshot.start_node_id)
     db = _FakeDB()
     db.session = session
     return (
@@ -1192,7 +1193,7 @@ def test_non_terminal_cta_url_node_continues_to_next_node() -> None:
     assert isinstance(output.actions[0], SendCtaUrlAction)
     assert output.actions[1].as_effect()["type"] == "send_message"
     assert output.actions[1].as_effect()["text"] == "Depois do link"
-    assert any(event["event_type"] == "TRANSITION_SELECTED" and event["payload"] == {"target_node_id": "next"} for event in event_store.events)
+    assert any(event["event_type"] == "TRANSITION_SELECTED" and event["payload"] == {"source_handle": None, "target_node_id": "next"} for event in event_store.events)
 
 def test_message_wait_for_reply_pauses_at_next_node_and_does_not_repeat_greeting() -> None:
     raw_snapshot = {
@@ -2521,7 +2522,12 @@ def test_add_tag_action_respects_tenant_isolation() -> None:
 
     assert output.status == FlowV2SessionStatus.COMPLETED
     assert contact.tags_json == []
-    assert db.added == []
+    from app.flow_v2.models import FlowV2IdempotencyKey
+    assert len(db.added) == 2 and db.added[0] is db.added[1]
+    marker = db.added[0]
+    assert isinstance(marker, FlowV2IdempotencyKey)
+    assert marker.tenant_id == snapshot.tenant_id
+    assert marker.session_id == _session.id and marker.processed_at is not None
 
 
 def test_create_lead_action_passes_runtime_context_and_continues(monkeypatch) -> None:
@@ -2546,7 +2552,7 @@ def test_create_lead_action_passes_runtime_context_and_continues(monkeypatch) ->
     def fake_create_or_update(db_arg, **kwargs):
         calls.append({"db": db_arg, **kwargs})
 
-    monkeypatch.setattr("app.flow_v2.node_executors.create_or_update_lead_from_flow_action", fake_create_or_update)
+    monkeypatch.setattr("app.services.lead_auto_service.create_or_update_lead_from_flow_action", fake_create_or_update)
 
     output = executor.handle_input(
         db,
@@ -2564,6 +2570,11 @@ def test_create_lead_action_passes_runtime_context_and_continues(monkeypatch) ->
 
     assert output.status == FlowV2SessionStatus.COMPLETED
     assert output.effects == ({"type": "send_message", "text": "Lead criado com sucesso"},)
+    assert len(calls) == 1
+    metadata = calls[0]["metadata"]
+    assert metadata["contact_name"] == "Nome Metadata"
+    assert metadata["message_text"] == "oi"
+    assert isinstance(metadata["execution_budget"], dict)
     assert calls == [
         {
             "db": db,
@@ -2573,7 +2584,7 @@ def test_create_lead_action_passes_runtime_context_and_continues(monkeypatch) ->
             "conversation_id": conversation_id,
             "lead_name": "Gabriel Teste",
             "last_message": "oi",
-            "metadata": {"contact_name": "Nome Metadata"},
+            "metadata": metadata,
         }
     ]
 
@@ -2596,7 +2607,7 @@ def test_create_lead_terminal_action_completes_when_service_fails(monkeypatch) -
     def raise_controlled_error(*_args, **_kwargs):
         raise RuntimeError("crm temporarily unavailable")
 
-    monkeypatch.setattr("app.flow_v2.node_executors.create_or_update_lead_from_flow_action", raise_controlled_error)
+    monkeypatch.setattr("app.services.lead_auto_service.create_or_update_lead_from_flow_action", raise_controlled_error)
 
     output = executor.handle_input(db, _input_with_id(snapshot, "wamid.create-lead.terminal"))
 
@@ -2824,7 +2835,9 @@ def test_dynamic_template_renders_cta_url_and_unknown_as_empty() -> None:
     output = executor.handle_input(db, RuntimeInput(tenant_id=snapshot.tenant_id, flow_version_id=snapshot.flow_version_id, external_user_id="whatsapp:+5511999999999", contact_id=contact_id, message_text="oi"))
     effect = output.actions[0].as_effect()
 
-    assert effect["text"] == "Olá "
+    from app.flow_v2.template_renderer import FlowRenderContext, render_template
+    assert render_template("Olá {{missing.value}}", FlowRenderContext(tenant_id=snapshot.tenant_id)) == "Olá "
+    assert effect["text"] == "Olá"  # CTA normalizes outer whitespace after rendering.
     assert effect["url"] == "https://example.com/5511999999999"
 
 
@@ -3150,3 +3163,17 @@ def test_choice_to_data_collection_reply_uses_success_output_without_repeating_p
     assert session.variables['appointment_period']['mode'] == 'period'
     assert session.variables['appointment_period']['window_start']
     assert completed.status == FlowV2SessionStatus.COMPLETED
+
+
+def test_resumed_session_missing_node_must_not_restart():
+    executor, snapshot, _, session, db = _executor({
+        "schema_version": 1,
+        "start_node_id": "entry",
+        "nodes": [{"id": "entry", "type": "message", "content": "Olá"}],
+        "edges": [],
+    })
+    session.current_node_id = "removed"
+    session.last_event_index = 2
+    with pytest.raises(FlowV2ExecutionError, match="absent from immutable snapshot"):
+        executor.handle_input(db, _input(snapshot))
+    assert session.current_node_id == "removed"

@@ -110,6 +110,7 @@ export type WorkspaceUser = {
 };
 
 export type TenantSession = {
+  needs_enrollment?: boolean;
   tenant_id: string;
   token: string;
   slug?: string;

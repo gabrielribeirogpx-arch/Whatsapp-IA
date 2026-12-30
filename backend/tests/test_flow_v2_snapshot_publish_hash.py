@@ -148,6 +148,7 @@ def test_snapshot_repository_loads_immutable_unpublished_replaced_version():
         id=flow_version_id,
         tenant_id=tenant_id,
         is_published=False,
+        flow_id=uuid.uuid4(),
         snapshot=published.snapshot,
         v2_snapshot_hash=published.v2_snapshot_hash,
         v2_snapshot_schema_version=published.snapshot["snapshot_schema_version"],
@@ -367,11 +368,46 @@ def test_activate_uses_published_runtime_snapshot_not_editor_graph(monkeypatch):
     validated = []
     monkeypatch.setattr(flows, "_publish_fresh_snapshot", fail_publish)
     monkeypatch.setattr(flows, "invalidate_flow_runtime_cache", lambda _flow_id: None)
-    monkeypatch.setattr(flows, "validate_flow_graph", lambda nodes, edges, mode="publish": validated.append((nodes, edges, mode)) or {"errors": [], "warnings": []})
+    validate = flows.validate_flow_graph
+
+    def record_validation(nodes, edges, mode="publish"):
+        validated.append((nodes, edges, mode))
+        return validate(nodes, edges, mode=mode)
+
+    monkeypatch.setattr(flows, "validate_flow_graph", record_validation)
 
     flows._ensure_published_snapshot_on_activate(db=_DB(), flow=flow)
 
-    assert validated == [(runtime_nodes, runtime_edges, "publish")]
+    assert validated == [(runtime_nodes, runtime_edges, "draft"), (runtime_nodes, runtime_edges, "publish")]
     assert flow.published_version_id == version_id
     assert flow.current_version_id == version_id
     assert flow.version == 7
+
+
+@pytest.mark.parametrize("case", ["missing", "duplicate", "blank"])
+def test_snapshot_identity_is_checked_even_with_matching_hash(case):
+    from app.flow_v2.snapshot import canonical_hash
+
+    raw = FlowV2Publisher().publish(nodes=NODES, edges=EDGES).snapshot
+    if case == "missing":
+        raw["start_node_id"] = "removed"
+    else:
+        raw["nodes"][1]["id"] = "n1" if case == "duplicate" else " "
+    raw.pop("hash", None)
+    version = SimpleNamespace(id=uuid.uuid4(), flow_id=uuid.uuid4(), tenant_id=uuid.uuid4(),
+                              snapshot=raw, v2_snapshot_hash=canonical_hash(raw))
+
+    class DB:
+        def execute(self, statement):
+            return _Scalar(version)
+
+    with pytest.raises(FlowV2SnapshotError, match="start node is absent|unique, non-empty"):
+        FlowV2SnapshotRepository().load(DB(), tenant_id=version.tenant_id, flow_version_id=version.id)
+
+
+def test_implicit_default_is_not_a_named_branch():
+    assert flows._flow_handle_exists(["default"], None)
+    assert not flows._flow_handle_exists(["default"], "missing")
+    assert not flows._flow_handle_exists(["success"], None)
+    assert not flows._flow_handle_exists(["default", "retry"], None)
+    assert not flows._flow_handle_exists(["true", "false"], None)

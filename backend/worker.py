@@ -78,6 +78,7 @@ class DelayWorker:
 
     async def start(self) -> None:
         self._register_signal_handlers()
+        next_export_expiry = next_import_expiry = 0
         logger.info(
             "event=delay_worker_started build_version=%s redis=%s zset=%s v2_table=%s",
             build_version(),
@@ -88,6 +89,26 @@ class DelayWorker:
 
         try:
             while not self._stop_event.is_set():
+                if os.getenv("WAZZA_F_DEMO") == "synthetic" and time() >= next_import_expiry:
+                    next_import_expiry = time() + 60
+                    from app.services import bulk_campaign
+                    try:
+                        await asyncio.to_thread(bulk_campaign.expire)
+                    except Exception:
+                        logger.warning("Campaign intake expiry deferred")
+                if os.getenv("WAZZA_EXPORT_SYNTHETIC") and time() >= next_export_expiry:
+                    next_export_expiry = time() + 60
+                    from app.services import tenant_export
+                    try:
+                        await asyncio.to_thread(tenant_export.expire)
+                    except Exception:
+                        logger.warning("Export expiry deferred")
+                if os.getenv("WAZZA_SECTOR_AUTOMATION"):
+                    from app.services import sector_auto
+                    try:
+                        await asyncio.to_thread(sector_auto.publish_due)
+                    except Exception:
+                        logger.warning("Automatic notice publication deferred")
                 if os.getenv("WAZZA_INBOX_WAIT_RECOVERY")=="1":
                     from app.services import inbox_wait
                     if inbox_wait.enabled():

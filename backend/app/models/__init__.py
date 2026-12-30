@@ -52,3 +52,5 @@ from app.models.tenant_appointment_policy import TenantAppointmentPolicy
 from app.models.native_calendar import Appointment, AvailabilityRule, CalendarBlock, CalendarResource, NativeCalendar
 
 __all__ += ["NativeCalendar", "CalendarResource", "AvailabilityRule", "CalendarBlock", "Appointment"]
+
+from app.models import inbox_sector  # noqa: F401

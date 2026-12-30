@@ -117,6 +117,9 @@ def get_current_user(
         raise HTTPException(status_code=401, detail="Conta inativa")
     token_hash = hash_session_token(raw_token)
     session = db.execute(select(UserSession).where(UserSession.session_token_hash == token_hash)).scalars().first()
+    from app.security.workspace_mfa import verified
+    if getattr(user, "mfa_enrolled", False) and not verified(session, user):
+        raise HTTPException(401, "Confirme o segundo fator")
     if session and session.revoked_at is not None:
         raise HTTPException(status_code=401, detail="Sessão encerrada")
     if session:

@@ -70,6 +70,10 @@ def apply_status(db, owner, line, projected, conflicts):
         """), args).one_or_none()
         if row is None:
             reason = "no_scoped_attempt"
+            if reference.startswith("synthetic-f-"):
+                from app.services.campaign_demo import reconcile
+                if reconcile(db, owner, line, marker, status, receipt):
+                    reason = "campaign_demo"
         elif row.state == "ready":
             reason = "attempt_not_dispatched"
         elif row.provider_message_id and row.provider_message_id != reference:
@@ -92,6 +96,11 @@ def apply_status(db, owner, line, projected, conflicts):
                 if exc.orig.diag.constraint_name != "whatsapp_outbound_provider_ref":
                     raise
                 reason = "reference_already_bound"
+        if name == "delivered" and reason in ("applied", "already_observed_or_weaker"):
+            # Delivery can follow a stronger read. Only the scoped, non-conflicting
+            # attempt above can settle, and only once for this operation.
+            from app.services.annual_meter import delivered
+            delivered(db, owner, line, row.operation_id, status, receipt)
     evidence = {"outcome": reason, "status": name, "provider": str(owner.id)}
     if operation:
         evidence["history_operation"] = operation

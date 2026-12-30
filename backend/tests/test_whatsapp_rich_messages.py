@@ -165,7 +165,13 @@ def test_queue_transports_choice_interactive_list(monkeypatch):
         "metadata": {"tenant_id": "tenant-1", "provider_id": "provider-1"},
     })
 
-    payload = enqueued[0]["message_data"]
+    from app.services.job_queue_service import CURRENT_JOB_SCHEMA_VERSION, unwrap_job_envelope
+    envelope = enqueued[0]["message_data"]
+    assert envelope["job_schema_version"] == CURRENT_JOB_SCHEMA_VERSION
+    assert envelope["job_type"] == "whatsapp_send"
+    assert envelope["tenant_id"] == "tenant-1"
+    payload = unwrap_job_envelope(envelope, expected_job_type="whatsapp_send")
+    assert payload is not None
     assert job_id == "job-choice-list"
     assert payload["tenant_id"] == "tenant-1"
     assert payload["tenant_id"] != ""

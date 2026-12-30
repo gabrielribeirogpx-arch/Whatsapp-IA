@@ -476,10 +476,10 @@ export async function registerTenant(payload: Record<string, string>, turnstileT
   throw new RegisterApiError('INTERNAL_ERROR', undefined, 'Não foi possível concluir seu cadastro. Tente novamente.');
 }
 
-export async function tenantLogin(email: string, password: string, turnstileToken: string): Promise<TenantSession> {
+export async function tenantLogin(email: string, password: string, turnstileToken: string, factor?: string): Promise<TenantSession> {
   const res = await apiFetch('/api/login', {
     method: 'POST',
-    body: JSON.stringify({ email, password, turnstile_token: turnstileToken })
+    body: JSON.stringify({ email, password, factor, turnstile_token: turnstileToken })
   });
 
   return parseApiResponse<TenantSession>(res);

@@ -15,7 +15,17 @@ from app.schemas.knowledge import KnowledgeReindexOut, KnowledgeSourceOut, Knowl
 from app.services.rag_service import ingest_knowledge_source, reindex_knowledge_source
 from app.services.tenant_service import get_current_tenant
 
-router = APIRouter(prefix="/knowledge", tags=["knowledge"])
+from app.routers.account import get_current_user
+from app.security.workspace_rbac import WorkspacePermission, require_permission, require_same_tenant
+
+
+def curator(actor=Depends(get_current_user), tenant: Tenant = Depends(get_current_tenant)):
+    require_same_tenant(actor, tenant.id)
+    require_permission(actor, WorkspacePermission.MANAGE_SETTINGS)
+    return actor
+
+
+router = APIRouter(prefix="/knowledge", tags=["knowledge"], dependencies=[Depends(curator)])
 ALLOWED_MIME_TYPES = {"application/pdf": "pdf", "text/plain": "text"}
 MAX_UPLOAD_BYTES = int(os.getenv("KNOWLEDGE_MAX_UPLOAD_BYTES", str(15 * 1024 * 1024)))
 STORAGE_ROOT = Path(os.getenv("KNOWLEDGE_STORAGE_DIR", "/data/knowledge"))

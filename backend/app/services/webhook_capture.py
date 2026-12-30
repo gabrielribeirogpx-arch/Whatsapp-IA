@@ -207,6 +207,17 @@ def _capture(raw, signature, route):
                     ON CONFLICT (tenant,line,kind,external_id) DO NOTHING RETURNING id
                 """), {**params,"data":json.dumps(data),"state":"held"}).first()
                 if row is not None:
+                    if kind == "message":
+                        from app.services import inbox_lines
+                        if inbox_lines.consume(db, owner, row.id, json.loads(projected)["entry"][0]["changes"][0]["value"]):
+                            continue
+                    if kind == "message" and os.getenv("WAZZA_SECTOR_INBOX") == "1":
+                        from app.services import sector_survey, sector_menu
+                        value = json.loads(projected)["entry"][0]["changes"][0]["value"]
+                        if value.get("messaging_product") == "whatsapp" and (
+                            sector_survey.consume(db, owner, row.id, value) or sector_menu.consume(db, owner, row.id, value)
+                        ):
+                            continue
                     descriptor = admission(db, owner, kind, projected, initial=row.id)
                     if not descriptor and kind == "message":
                         from app.services.mixed_receipt import admit
@@ -217,6 +228,11 @@ def _capture(raw, signature, route):
                                 data=data||jsonb_build_object('prep',CAST(:prep AS jsonb),'v2_phase','admitted')
                             WHERE id=:id AND tenant=:tenant AND state='held'
                         """),dict(id=row.id,tenant=owner.tenant_id,prep=json.dumps(descriptor)))
+                    if kind == "message" and os.getenv("WAZZA_SECTOR_INBOX") == "1":
+                        from app.services import sector_policy
+                        value = json.loads(projected)["entry"][0]["changes"][0]["value"]
+                        if value.get("messaging_product") == "whatsapp":
+                            sector_policy.record(db, owner, row.id, value)
                 if row is None:
                     previous = db.execute(text("""
                         SELECT data FROM whatsapp_ingress.receipt
@@ -235,6 +251,8 @@ def _capture(raw, signature, route):
 
 async def capture_if_enabled(request: Request) -> bool:
     mode = os.getenv("WAZZA_WEBHOOK_CAPTURE_MODE", "off")
+    if mode == "off" and os.getenv("WAZZA_SECTOR_INBOX") == "1":
+        raise HTTPException(503, "Captura de consentimentos indisponível")
     if mode not in ("hold", "off"):
         raise HTTPException(503, "Modo de captura inválido")
     signatures = request.headers.getlist("x-hub-signature-256")
@@ -266,12 +284,15 @@ def release_text(receipt_id: int) -> str:
         receipt = guard.execute(text("""
             SELECT tenant,line,kind,data,state,external_id FROM whatsapp_ingress.receipt WHERE id=:id
         """), {"id": receipt_id}).mappings().one()
+        from app.services import inbox_lines
+        if receipt["data"].get("line_hold") or (inbox_lines.selected(receipt["tenant"]) and receipt["state"] != "done"):
+            return "line_reconciliation"
         from app.services.receipt_text_turn import reconcile
         if receipt["state"] == "unknown" and receipt["data"].get("v2_turn"):
             return "done" if reconcile(guard, receipt_id) else "awaiting_operation"
         if receipt["state"] == "done" and receipt["data"].get("v2_turn"):
             return "done"
-        if receipt["state"] == "done" and receipt["data"].get("completion", {}).get("kind") in ("human_inbox_v1", "v2_no_restart"):
+        if receipt["state"] == "done" and receipt["data"].get("completion", {}).get("kind") in ("human_inbox_v1", "v2_no_restart", "sector_survey", "sector_menu", "line_inbox"):
             return "done"
         from app.services import text_checkpoint as checkpoint
         phase = receipt["data"].get("v2_phase")

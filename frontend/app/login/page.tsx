@@ -29,6 +29,7 @@ export default function LoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [factor, setFactor] = useState('');
   const [rememberMe, setRememberMe] = useState(true);
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -45,16 +46,17 @@ export default function LoginPage() {
 
     setIsLoading(true);
     try {
-      const tenant = await tenantLogin(email.trim(), password, turnstileToken);
+      const tenant = await tenantLogin(email.trim(), password, turnstileToken, factor.trim() || undefined);
       localStorage.setItem('tenant', JSON.stringify(tenant));
       localStorage.setItem('token', tenant.token);
       localStorage.setItem('tenant_id', tenant.tenant_id);
       localStorage.setItem('remember_me', String(rememberMe));
-      router.replace('/dashboard');
+      router.replace(tenant.needs_enrollment ? '/mfa' : '/dashboard');
     } catch {
       setTurnstileToken('');
       setTurnstileKey((value) => value + 1);
-      setError('Email, senha ou validação de segurança inválidos.');
+      setFactor('');
+      setError('Confira email, senha, validação e segundo fator, se ativo. Use um código novo ou de recuperação.');
     } finally {
       setIsLoading(false);
     }
@@ -101,6 +103,11 @@ export default function LoginPage() {
               </label>
             </div>
 
+            <label className="mt-4 block text-sm font-semibold" htmlFor="factor">
+              Segundo fator, se ativo
+              <input id="factor" type="password" autoComplete="one-time-code" value={factor} onChange={e => setFactor(e.target.value)}
+                maxLength={40} placeholder="Código do aplicativo ou de recuperação" className="mt-1 w-full rounded-xl border bg-white p-3 text-base font-normal" />
+            </label>
             <div className="login-options mt-4 flex items-center justify-between gap-4 text-sm">
               <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-slate-600">
                 <input type="checkbox" checked={rememberMe} onChange={(event) => setRememberMe(event.target.checked)} className="peer sr-only" />

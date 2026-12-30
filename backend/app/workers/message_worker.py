@@ -349,6 +349,10 @@ def process_incoming_message(payload: dict[str, Any], *, before_persistence: Cal
             )
             return
 
+        from app.services import inbox_lines
+        if inbox_lines.selected(tenant.id):
+            # Never use a tenant+phone-only legacy runtime for a scoped line.
+            raise RuntimeError("line_inbox_requires_authenticated_admission")
         # Before the database row exists, tenant + normalized phone is the
         # stable identity used by the conversation lookup below. This protects
         # the complete mutable inbound path, including conversation creation.

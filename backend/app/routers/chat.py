@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from datetime import datetime
-from typing import List
+from typing import Annotated, List
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, WebSocket, WebSocketDisconnect
@@ -17,6 +17,8 @@ from sqlalchemy.orm import Session, load_only, selectinload
 from app.database import get_db
 from app.db.session import SessionLocal
 from app.routers.account import get_current_user
+from app.routers import institutional, sector_inbox
+from app.security.workspace_rbac import require_same_tenant
 from app.models import Contact, ContactEvent, Conversation, ConversationLog, Message, Tenant, TenantUser
 from app.schemas.chat import (
     ContactOut,
@@ -53,7 +55,17 @@ from app.services.tenant_service import (
 )
 from app.services.queue import enqueue_send_message
 
+from app.routers import campaign_demo, contract_usage, sia_demo, annual_contract, privacy_requests, tenant_export
+
 router = APIRouter(tags=["chat"])
+router.include_router(contract_usage.router)
+router.include_router(annual_contract.router)
+router.include_router(privacy_requests.router)
+router.include_router(tenant_export.router)
+router.include_router(sia_demo.router)
+router.include_router(campaign_demo.router)
+router.include_router(sector_inbox.router)
+router.include_router(institutional.router)
 logger = logging.getLogger(__name__)
 
 
@@ -176,10 +188,19 @@ def tenant_login(payload: TenantLoginRequest, db: Session = Depends(get_db)):
     )
 
 
+def _inbox_tenant(
+    tenant: Tenant = Depends(get_current_tenant),
+    actor: TenantUser = Depends(get_current_user),
+) -> Tenant:
+    require_same_tenant(actor, tenant.id)
+    return tenant
+
+
 @router.get("/conversations", response_model=list[ConversationOut])
 def list_conversations(
-    limit: int | None = Query(default=None, ge=1, le=100),
-    tenant: Tenant = Depends(get_current_tenant),
+    limit: Annotated[int | None, Query(ge=1, le=100)] = None,
+    tenant: Tenant = Depends(_inbox_tenant),
+    actor: TenantUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     try:
@@ -200,7 +221,7 @@ def list_conversations(
                         Conversation.updated_at,
                     )
                 )
-                .where(Conversation.tenant_id == tenant.id)
+                .where(Conversation.tenant_id == tenant.id, sector_inbox.visible(actor, Conversation.id))
                 .order_by(desc(Conversation.updated_at), desc(Conversation.id))
             )
             .scalars()
@@ -239,7 +260,8 @@ def list_conversations(
             last_message_item = (
                 db.execute(
                     select(Message)
-                    .where(Message.conversation_id == conversation.id)
+                    .where(Message.conversation_id == conversation.id, Message.tenant_id == tenant.id,
+                       sector_inbox.visible(actor, Message.conversation_id))
                     .order_by(desc(Message.created_at), desc(Message.id))
                     .limit(1)
                 )
@@ -263,28 +285,26 @@ def list_conversations(
                 break
 
         return response
-    except Exception as exc:
-        logger.exception(
-            "[CONVERSATIONS LIST ERROR] tenant_id=%s error_type=%s error_message=%s",
-            getattr(tenant, "id", None),
-            type(exc).__name__,
-            str(exc),
-        )
-        return []
+    except DBAPIError as exc:
+        logger.error("event=inbox_read_failed kind=%s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="Consulta temporariamente indisponível") from None
 
 
 @router.get("/messages/{phone}", response_model=list[MessageOut])
 def get_messages(
     phone: str,
-    tenant: Tenant = Depends(get_current_tenant),
+    tenant: Tenant = Depends(_inbox_tenant),
+    actor: TenantUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    from app.services import inbox_lines
+    if inbox_lines.selected(tenant.id):
+        raise HTTPException(409, "Selecione a conversa da linha")
     sanitized_phone = normalize_phone(phone)
-    print("PHONE_NORMALIZED:", sanitized_phone)
     conversation = db.execute(
         select(Conversation)
         .options(load_only(Conversation.id))
-        .where(Conversation.tenant_id == tenant.id, Conversation.phone_number == sanitized_phone)
+        .where(Conversation.tenant_id == tenant.id, sector_inbox.visible(actor, Conversation.id), Conversation.phone_number == sanitized_phone)
         .order_by(desc(Conversation.updated_at), desc(Conversation.id))
     ).scalars().first()
     if not conversation:
@@ -293,7 +313,8 @@ def get_messages(
     items = (
         db.execute(
             select(Message)
-            .where(Message.conversation_id == conversation.id)
+            .where(Message.conversation_id == conversation.id, Message.tenant_id == tenant.id,
+                       sector_inbox.visible(actor, Message.conversation_id))
             .order_by(Message.created_at.asc(), Message.id.asc())
         )
         .scalars()
@@ -307,13 +328,20 @@ def get_messages(
 @router.get("/messages/conversation/{conversation_id}", response_model=List[MessageOut])
 def get_messages_by_conversation(
     conversation_id: UUID,
-    tenant: Tenant = Depends(get_current_tenant),
+    tenant: Tenant = Depends(_inbox_tenant),
+    actor: TenantUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     messages = (
         db.query(Message)
-        .filter(Message.conversation_id == conversation_id)
-        .order_by(Message.created_at.asc())
+        .join(Conversation, Message.conversation_id == Conversation.id)
+        .filter(
+            Message.conversation_id == conversation_id,
+            sector_inbox.visible(actor, Message.conversation_id),
+            Message.tenant_id == tenant.id,
+            Conversation.tenant_id == tenant.id,
+        )
+        .order_by(Message.created_at.asc(), Message.id.asc())
         .all()
     )
     return messages
@@ -321,13 +349,17 @@ def get_messages_by_conversation(
 @router.get("/messages/by-contact/{contact_id}", response_model=list[MessageOut])
 def get_messages_by_contact(
     contact_id: UUID,
-    tenant: Tenant = Depends(get_current_tenant),
+    tenant: Tenant = Depends(_inbox_tenant),
+    actor: TenantUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    from app.services import inbox_lines
+    if inbox_lines.selected(tenant.id):
+        raise HTTPException(409, "Selecione a conversa da linha")
     conversation = db.execute(
         select(Conversation)
         .options(load_only(Conversation.id))
-        .where(Conversation.tenant_id == tenant.id, Conversation.contact_id == contact_id)
+        .where(Conversation.tenant_id == tenant.id, sector_inbox.visible(actor, Conversation.id), Conversation.contact_id == contact_id)
         .order_by(desc(Conversation.updated_at), desc(Conversation.id))
     ).scalars().first()
     if not conversation:
@@ -336,7 +368,8 @@ def get_messages_by_contact(
     items = (
         db.execute(
             select(Message)
-            .where(Message.conversation_id == conversation.id)
+            .where(Message.conversation_id == conversation.id, Message.tenant_id == tenant.id,
+                       sector_inbox.visible(actor, Message.conversation_id))
             .order_by(Message.created_at.asc(), Message.id.asc())
         )
         .scalars()
@@ -348,7 +381,8 @@ def get_messages_by_contact(
 @router.get("/logs", response_model=list[ConversationLogOut])
 def get_conversation_logs(
     conversation_id: UUID,
-    tenant: Tenant = Depends(get_current_tenant),
+    tenant: Tenant = Depends(_inbox_tenant),
+    actor: TenantUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     logs = (
@@ -357,6 +391,7 @@ def get_conversation_logs(
             .where(
                 ConversationLog.tenant_id == tenant.id,
                 ConversationLog.conversation_id == conversation_id,
+                sector_inbox.visible(actor, ConversationLog.conversation_id),
             )
             .order_by(ConversationLog.created_at.asc(), ConversationLog.id.asc())
         )
@@ -478,6 +513,7 @@ async def send_message(
     tenant: Tenant = Depends(get_current_tenant),
     db: Session = Depends(get_db),
 ):
+    sector_inbox.legacy_only()
     return await _send_message(payload, request, tenant, db)
 
 
@@ -590,6 +626,10 @@ async def _send_message(payload, request, tenant, db, *, intent=None, selected=N
                 raise HTTPException(409, str(exc)) from exc
         print("[SEND_MESSAGE STEP 10]")
         db.commit()
+        if intent is not None and sector_inbox.enabled():
+            # Sector clients re-read authorized history. Never broadcast a sector
+            # reply on a tenant-wide activity channel.
+            return message
         if intent is not None and contact:
             publish_contact_event(tenant_id=tenant.id, contact_id=contact.id, event=contact_event)
         if protected and intent is None:
@@ -633,6 +673,21 @@ async def _send_message(payload, request, tenant, db, *, intent=None, selected=N
         raise
 
 
+@router.get("/inbox/conversations/{conversation_id}/outbound/{intent_id}")
+def read_sector_intent(conversation_id: UUID, intent_id: UUID, protocol: UUID, revision: int,
+                       actor: TenantUser = Depends(sector_inbox.operator), db: Session = Depends(get_db)):
+    conversation = db.scalar(select(Conversation).where(
+        Conversation.id == conversation_id, Conversation.tenant_id == actor.tenant_id
+    ).with_for_update(read=True))
+    if not conversation:
+        raise HTTPException(404, "Atendimento não encontrado")
+    sector_inbox.check_sender(db, actor, conversation, protocol, revision)
+    if not inbox_intent.registered(db, intent_id):
+        raise HTTPException(404, "Intenção ainda não registrada")
+    state = inbox_intent.inspect_state(db, actor.tenant_id, conversation_id, actor.id, intent_id)
+    return {"id": intent_id, "state": state}
+
+
 @router.put("/conversations/{conversation_id}/outbound/{intent_id}")
 async def put_inbox_intent(
     conversation_id: UUID, intent_id: UUID, payload: InboxIntentRequest, request: Request,
@@ -650,10 +705,11 @@ async def put_inbox_intent(
     if body == "":
         raise HTTPException(422, "empty_message")
     inbox_intent.lock_intent(db, intent_id)
-    conversation = db.scalar(select(Conversation).where(Conversation.tenant_id == tenant.id,
-                                                         Conversation.id == conversation_id))
+    lookup = select(Conversation).where(Conversation.tenant_id == tenant.id, Conversation.id == conversation_id)
+    conversation = db.scalar(lookup.with_for_update() if sector_inbox.enabled() else lookup)
     if not conversation:
         raise HTTPException(404, "conversation_not_found")
+    sector_inbox.check_sender(db, actor, conversation, payload.protocol, payload.revision)
     if not inbox_intent.registered(db, intent_id):
         if body is None:
             raise HTTPException(404, "inbox_intent_not_registered")
@@ -693,6 +749,7 @@ async def take_over(
     current_user: TenantUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    sector_inbox.legacy_only()
     sanitized_phone = normalize_phone(phone)
     print("PHONE_NORMALIZED:", sanitized_phone)
     conversation = db.execute(
@@ -745,6 +802,7 @@ async def assign_conversation(
     current_user: TenantUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
+    sector_inbox.legacy_only()
     conversation = (
         db.execute(
             select(Conversation).where(
@@ -803,6 +861,7 @@ async def update_conversation_mode(
     tenant: Tenant = Depends(get_current_tenant),
     db: Session = Depends(get_db),
 ):
+    sector_inbox.legacy_only()
     conversation = (
         db.execute(
             select(Conversation).where(
@@ -895,6 +954,7 @@ async def update_conversation_mode(
 
 @router.get("/stream/messages/{phone}")
 async def stream_messages(phone: str, tenant: Tenant = Depends(get_current_tenant)):
+    sector_inbox.legacy_only()
     sanitized_phone = normalize_phone(phone)
     print("PHONE_NORMALIZED:", sanitized_phone)
     channel = f"{tenant.id}:{sanitized_phone}"
@@ -919,6 +979,9 @@ async def ws_messages(
     websocket: WebSocket,
     conversation_id: UUID,
 ):
+    if sector_inbox.enabled():
+        await websocket.close(code=1008)
+        return
     print("[WS HANDSHAKE START MESSAGES]", conversation_id)
     tenant_id_raw = str(websocket.query_params.get("tenant_id") or "").strip()
     token = str(websocket.query_params.get("token") or "").strip()
@@ -1022,6 +1085,7 @@ async def stream_messages_by_conversation(
     tenant: Tenant = Depends(get_current_tenant),
     db: Session = Depends(get_db),
 ):
+    sector_inbox.legacy_only()
     conversation = (
         db.execute(
             select(Conversation)

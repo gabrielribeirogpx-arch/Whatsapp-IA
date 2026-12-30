@@ -39,6 +39,8 @@ class MessageOut(BaseModel):
 
 
 class InboxIntentRequest(BaseModel):
+    protocol: uuid.UUID | None = None
+    revision: int | None = Field(default=None, ge=1)
     message: str | None = Field(default=None, min_length=1, max_length=4096)
 
 

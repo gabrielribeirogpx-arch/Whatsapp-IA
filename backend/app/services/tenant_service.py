@@ -201,7 +201,7 @@ def get_current_tenant_resolution(
     tenant_id_query: str = Query(default="", alias="tenant_id"),
     db: Session = Depends(get_db),
 ) -> TenantResolution | None:
-    return resolve_current_tenant(
+    resolution = resolve_current_tenant(
         request,
         db=db,
         x_tenant_slug=x_tenant_slug,
@@ -210,6 +210,10 @@ def get_current_tenant_resolution(
         tenant_slug=tenant_slug,
         tenant_id=tenant_id_query,
     )
+    if resolution:
+        from app.security.workspace_mfa import check_policy
+        check_policy(db, request, resolution.tenant)
+    return resolution
 
 
 def get_current_tenant(
@@ -235,6 +239,8 @@ def get_current_tenant(
             raise HTTPException(status_code=401, detail="Credenciais inválidas")
         raise HTTPException(status_code=401, detail="Tenant não autenticado")
 
+    from app.security.workspace_mfa import check_policy
+    check_policy(db, request, resolution.tenant)
     return resolution.tenant
 
 
