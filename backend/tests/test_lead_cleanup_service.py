@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.db.base import Base
 from app.models import AuditLog, Contact, Conversation, Lead, PipelineStage, Tenant, TenantUser
+from app.models.flow import Flow, FlowNode, FlowVersion
 from app.models.lead import LeadStatus
 from app.services import lead_auto_service
 from app.services.lead_auto_service import create_or_update_lead_from_flow_action
@@ -46,6 +47,10 @@ def db_session():
         tables=[
             Tenant.__table__,
             Contact.__table__,
+            # Conversations reference the published flow and its current node.
+            Flow.__table__,
+            FlowVersion.__table__,
+            FlowNode.__table__,
             Conversation.__table__,
             PipelineStage.__table__,
             Lead.__table__,
